@@ -625,6 +625,18 @@ describe("deepseek-harness-acp cross-package wiring & parity", () => {
       args: ["/d", "/s", "/c", shim, "--version"],
     });
 
+    // Source-built entrypoint `apps/cli/lib/bin.js` via DSH_BIN (Windows & POSIX)
+    const srcBinJs = "C:\\src\\deepseek-harness\\apps\\cli\\lib\\bin.js";
+    const resolvedSrc = resolveDshLaunchCommand(srcBinJs, ["--profile", "acp"], {
+      platform: "win32",
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+    });
+    expect(resolvedSrc).toEqual({
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: [srcBinJs, "--profile", "acp"],
+    });
+    expect(matchesManagedChildProcessKind("acp-turn-child", resolvedSrc.command, [resolvedSrc.command, ...resolvedSrc.args])).toBe(true);
+
     // Windows opt-in gate
     expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", {})).toBe(false);
     expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBe(true);

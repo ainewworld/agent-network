@@ -371,7 +371,7 @@ export function matchesManagedChildProcessKind(
       const isDsh = (
         basenameMatches(exePath, dshPat)
         || argvPrefixMatches(argv, dshPat)
-        || argv.slice(0, 3).some((tok) => /@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(tok))
+        || argv.slice(0, 3).some((tok) => /(?:@deepseek-ai[\\/]dsh|apps[\\/]cli)[\\/]lib[\\/]bin\.js$/i.test(tok))
       ) && argv.includes("acp");
       return isAgy || isGrok || isDsh;
     }

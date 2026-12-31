@@ -78,6 +78,10 @@ export function resolveDshLaunchCommand(
   } = {},
 ): DshLaunchCommand {
   const platform = opts.platform ?? process.platform;
+  const execPath = opts.execPath ?? process.execPath;
+  if (/\.(?:js|mjs|cjs)$/i.test(bin)) {
+    return { command: execPath, args: [bin, ...args] };
+  }
   if (platform !== "win32") {
     return { command: bin, args: [...args] };
   }
@@ -91,7 +95,6 @@ export function resolveDshLaunchCommand(
     }
   });
   const pathUtil = win32Path;
-  const execPath = opts.execPath ?? process.execPath;
 
   const findShimOnPath = (cmd: string): string | null => {
     if (pathUtil.isAbsolute(cmd) || isAbsolute(cmd)) {

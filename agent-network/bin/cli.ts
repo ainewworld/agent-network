@@ -4863,7 +4863,7 @@ function checkRuntimeDependency(
     console.warn(`[anet] Install first: curl -fsSL https://antigravity.google/cli/install.sh | bash`);
   }
   if (runtime === "pi-cli" && !commandExists(piCliBinary())) for (const l of piMissingCliWarningLines()) console.warn(l);
-  if (runtime === "deepseek-harness-acp" && !commandExists(dshCliBinary())) for (const l of dshMissingCliWarningLines()) console.warn(l);
+  if (runtime === "deepseek-harness-acp" && !hasDshBinary(dshCliBinary(), commandExists)) for (const l of dshMissingCliWarningLines()) console.warn(l);
   // RFC-030 — codex-app-server (codex TUI bridge) runs a standalone
   // `codex app-server`, so it needs the `codex` CLI on PATH (same binary
   // as codex-sdk, but the app-server subcommand). agent-node itself is
@@ -20394,7 +20394,7 @@ function findExtractedAgentNodePayloads(): { path: string; uid: number; mode: nu
 }
 
 import { isAgentNodeLaunchRuntime, PI_CLI_INSTALL_CMD, piCliBinary, piMissingCliWarningLines, probePiCli } from "../src/pi-runtime-cli";
-import { DSH_CLI_INSTALL_CMD, dshCliBinary, dshMissingCliWarningLines, probeDshCli } from "../src/dsh-runtime-cli";
+import { DSH_CLI_INSTALL_CMD, dshCliBinary, dshMissingCliWarningLines, hasDshBinary, probeDshCli } from "../src/dsh-runtime-cli";
 
 async function doctorCommand() {
   const fix = args.includes("--fix");
