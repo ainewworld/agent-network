@@ -20,7 +20,7 @@
 export const WINDOWS_DEFAULT_RUNTIMES: readonly string[] = ["claude-agent-sdk"];
 
 /** ACP stdio runtimes that do not need PTY/tmux; gated by ANET_ALLOW_ACP_WINDOWS=1. */
-export const WINDOWS_ACP_OPT_IN_RUNTIMES: readonly string[] = ["antigravity-acp"];
+export const WINDOWS_ACP_OPT_IN_RUNTIMES: readonly string[] = ["antigravity-acp", "deepseek-harness-acp"];
 
 export function windowsRuntimeSupported(
   runtime: string,

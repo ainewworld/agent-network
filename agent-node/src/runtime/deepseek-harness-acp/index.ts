@@ -11,7 +11,9 @@ export {
   DSH_READINESS_CACHE_TTL_MS,
   dshBinary,
   parseDshVersion,
+  resolveDshLaunchCommand,
   type CheckDshReadinessOptions,
+  type DshLaunchCommand,
   type DshReadiness,
 } from "./readiness.js";
 export {

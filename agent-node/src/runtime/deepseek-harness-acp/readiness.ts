@@ -4,6 +4,8 @@
 // so turns do not repeatedly pay subprocess spawn overhead while still surfacing
 // missing-binary (ENOENT) and broken-install errors clearly.
 import { spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync } from "node:fs";
+import { dirname, isAbsolute, join, win32 as win32Path } from "node:path";
 import { withWindowsChildPath } from "../../shared/windows-child-env.js";
 
 export interface DshReadiness {
@@ -52,6 +54,85 @@ export function dshBinary(env: Record<string, string | undefined> = process.env)
   return override || "dsh";
 }
 
+export interface DshLaunchCommand {
+  command: string;
+  args: string[];
+}
+
+/**
+ * Resolve how to spawn `dsh` across POSIX and native Windows (`win32`).
+ *
+ * On Windows, `npm i -g @deepseek-ai/dsh` creates a `dsh.cmd` batch shim; Node.js
+ * `spawn()` without `shell: true` rejects `.cmd` files with `EINVAL` (CVE-2024-27980).
+ * When a `.cmd` shim sits beside `node_modules/@deepseek-ai/dsh/lib/bin.js`, spawn
+ * `node.exe` directly on that JS entrypoint so stdio pipes and termination stay clean.
+ */
+export function resolveDshLaunchCommand(
+  bin: string,
+  args: readonly string[],
+  opts: {
+    platform?: NodeJS.Platform;
+    env?: Record<string, string | undefined>;
+    execPath?: string;
+    exists?: (p: string) => boolean;
+  } = {},
+): DshLaunchCommand {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "win32") {
+    return { command: bin, args: [...args] };
+  }
+  const env = opts.env ?? process.env;
+  const checkExists = opts.exists ?? ((p: string) => {
+    try {
+      accessSync(p, constants.F_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const pathUtil = win32Path;
+  const execPath = opts.execPath ?? process.execPath;
+
+  const findShimOnPath = (cmd: string): string | null => {
+    if (pathUtil.isAbsolute(cmd) || isAbsolute(cmd)) {
+      if (checkExists(cmd)) return cmd;
+      for (const ext of [".cmd", ".exe", ".bat"]) {
+        if (!cmd.toLowerCase().endsWith(ext) && checkExists(`${cmd}${ext}`)) return `${cmd}${ext}`;
+      }
+      return null;
+    }
+    const rawPath = env.PATH ?? env.Path ?? "";
+    const dirs = rawPath.split(";").filter(Boolean);
+    const exts = /\.(?:cmd|exe|bat|js|mjs|cjs)$/i.test(cmd) ? [""] : [".cmd", ".exe", ".bat", ""];
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const candidate = pathUtil.join(dir, `${cmd}${ext}`);
+        if (checkExists(candidate)) return candidate;
+      }
+    }
+    return null;
+  };
+
+  const resolved = findShimOnPath(bin);
+  if (resolved && /\.(?:js|mjs|cjs)$/i.test(resolved)) {
+    return { command: execPath, args: [resolved, ...args] };
+  }
+  if (resolved && /\.(?:cmd|bat)$/i.test(resolved)) {
+    const dir = pathUtil.dirname(resolved);
+    const jsCandidates = [
+      pathUtil.join(dir, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+      join(dirname(resolved), "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+    ];
+    for (const jsEntry of jsCandidates) {
+      if (checkExists(jsEntry)) {
+        return { command: execPath, args: [jsEntry, ...args] };
+      }
+    }
+    return { command: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", resolved, ...args] };
+  }
+  return { command: resolved ?? bin, args: [...args] };
+}
+
 /** Extract a semver-like version string from `dsh --version` stdout/stderr. */
 export function parseDshVersion(output: string): string | null {
   const match = /(?:^|[^0-9A-Za-z._-])v?(\d+\.\d+\.\d+(?:[-+.][0-9A-Za-z.-]+)?)/.exec(output);
@@ -82,7 +163,8 @@ export function checkDshReadiness(
   }
 
   const env = withWindowsChildPath({ ...baseEnv });
-  const ver = spawnSync(bin, ["--version"], {
+  const launch = resolveDshLaunchCommand(bin, ["--version"], { env });
+  const ver = spawnSync(launch.command, launch.args, {
     encoding: "utf8",
     timeout: opts.timeoutMs ?? 15_000,
     env,

@@ -368,8 +368,11 @@ export function matchesManagedChildProcessKind(
       const isGrok = (basenameMatches(exePath, grokPat) || argvPrefixMatches(argv, grokPat))
         && argv.includes("agent")
         && argv.includes("stdio");
-      const isDsh = (basenameMatches(exePath, dshPat) || argvPrefixMatches(argv, dshPat))
-        && argv.includes("acp");
+      const isDsh = (
+        basenameMatches(exePath, dshPat)
+        || argvPrefixMatches(argv, dshPat)
+        || argv.slice(0, 3).some((tok) => /@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(tok))
+      ) && argv.includes("acp");
       return isAgy || isGrok || isDsh;
     }
     case "claude-sdk-child": {

@@ -39,9 +39,11 @@ import {
   extractDshModelChoices,
   normalizeDshMcpServers,
   parseDshVersion,
+  resolveDshLaunchCommand,
   resolveDshModelOption,
   runDshAcpTurn,
 } from "./index.js";
+import { windowsRuntimeSupported } from "../../shared/windows-runtime.js";
 
 const temps: string[] = [];
 
@@ -594,6 +596,38 @@ describe("deepseek-harness-acp cross-package wiring & parity", () => {
       runtime: "deepseek-harness",
       dshSessionId: "dsh-123",
     })).toBe("dsh-123");
+  });
+
+  test("resolves Windows dsh.cmd shim directly to node + @deepseek-ai/dsh/lib/bin.js", () => {
+    const npmDir = "C:\\Users\\robin\\AppData\\Roaming\\npm";
+    const shim = `${npmDir}\\dsh.cmd`;
+    const binJs = `${npmDir}\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js`;
+    const resolved = resolveDshLaunchCommand("dsh", ["--profile", "acp"], {
+      platform: "win32",
+      env: { PATH: npmDir },
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      exists: (p) => p === shim || p === binJs,
+    });
+    expect(resolved).toEqual({
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: [binJs, "--profile", "acp"],
+    });
+    expect(matchesManagedChildProcessKind("acp-turn-child", resolved.command, [resolved.command, ...resolved.args])).toBe(true);
+
+    // Fallback to cmd.exe when custom .cmd has no sibling bin.js
+    const fallback = resolveDshLaunchCommand("dsh", ["--version"], {
+      platform: "win32",
+      env: { PATH: npmDir, ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+      exists: (p) => p === shim,
+    });
+    expect(fallback).toEqual({
+      command: "C:\\Windows\\System32\\cmd.exe",
+      args: ["/d", "/s", "/c", shim, "--version"],
+    });
+
+    // Windows opt-in gate
+    expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", {})).toBe(false);
+    expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBe(true);
   });
 
   test("daemon runtime-readiness probes deepseek-harness-acp", async () => {

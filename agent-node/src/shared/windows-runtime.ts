@@ -2,7 +2,7 @@
 export const WINDOWS_DEFAULT_RUNTIMES: readonly string[] = ["claude-agent-sdk"];
 
 /** ACP stdio runtimes that do not need PTY/tmux; gated by ANET_ALLOW_ACP_WINDOWS=1. */
-export const WINDOWS_ACP_OPT_IN_RUNTIMES: readonly string[] = ["antigravity-acp"];
+export const WINDOWS_ACP_OPT_IN_RUNTIMES: readonly string[] = ["antigravity-acp", "deepseek-harness-acp"];
 
 export function windowsRuntimeSupported(
   runtime: string,
@@ -73,6 +73,7 @@ export const WINDOWS_KNOWN_RUNTIMES: readonly string[] = [
   "grok-build-acp",
   "grok-build-cli",
   "antigravity-acp",
+  "deepseek-harness-acp",
 ];
 
 export function describeWindowsRuntimeBoundary(
@@ -105,6 +106,25 @@ export function describeWindowsRuntimeBoundary(
       daemon_create_supported: false,
       cli_path_available: false,
       reason: "原生 Windows 默认不启用 Antigravity（ACP）；如需试用请在 daemon 环境设置 ANET_ALLOW_ACP_WINDOWS=1，或改选 WSL / Linux / macOS 服务器入口。",
+      entry_hint: "ANET_ALLOW_ACP_WINDOWS=1",
+    };
+  }
+  if (runtime === "deepseek-harness-acp") {
+    if (windowsRuntimeSupported(runtime, "win32", env)) {
+      return {
+        runtime,
+        kind: "daemon_supported",
+        daemon_create_supported: true,
+        cli_path_available: true,
+        reason: "已启用 ANET_ALLOW_ACP_WINDOWS=1，原生 Windows 允许创建 DeepSeek Harness（ACP）节点。",
+      };
+    }
+    return {
+      runtime,
+      kind: "opt_in_disabled",
+      daemon_create_supported: false,
+      cli_path_available: false,
+      reason: "原生 Windows 默认不启用 DeepSeek Harness（ACP）；如需试用请在环境设置 ANET_ALLOW_ACP_WINDOWS=1，或改选 WSL / Linux / macOS 服务器入口。",
       entry_hint: "ANET_ALLOW_ACP_WINDOWS=1",
     };
   }

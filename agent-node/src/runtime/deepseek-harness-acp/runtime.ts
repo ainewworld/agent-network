@@ -26,7 +26,7 @@ import {
   type AcpWarmSessionManagerOptions,
 } from "../grok-build-acp/warm-session";
 import { resolveDshModelOption } from "./model-option";
-import { dshBinary } from "./readiness";
+import { dshBinary, resolveDshLaunchCommand } from "./readiness";
 
 export const DSH_ACP_ARGV = ["--profile", "acp"] as const;
 
@@ -223,6 +223,12 @@ export async function runDshAcpTurn(opts: DshTurnOptions): Promise<DshTurnResult
     DSH_PERMISSION_MODE: effectivePermissionMode,
   };
 
+  const launch = resolveDshLaunchCommand(
+    opts.binary ?? dshBinary(),
+    buildDshAcpArgv(opts.patchPaths),
+    { env: { ...process.env, ...childEnv } },
+  );
+
   return runGrokAcpTurn({
     ...opts,
     cwd: absCwd,
@@ -230,8 +236,8 @@ export async function runDshAcpTurn(opts: DshTurnOptions): Promise<DshTurnResult
     mcpServers: normalizedMcp,
     warmSession,
     runtimeLabel: opts.runtimeLabel ?? "deepseek-harness",
-    binary: opts.binary ?? dshBinary(),
-    argv: buildDshAcpArgv(opts.patchPaths),
+    binary: launch.command,
+    argv: launch.args,
     protocolVersion: 1,
     skipAuthenticateIfEmpty: true,
     resumeMethod: "session/resume",
