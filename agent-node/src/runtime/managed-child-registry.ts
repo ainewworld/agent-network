@@ -362,12 +362,15 @@ export function matchesManagedChildProcessKind(
     case "acp-turn-child": {
       const agyPat = /^(?:fake-)?(?:agy|antigravity)(?:\.(?:exe|ts|js|mjs|sh))?$/i;
       const grokPat = /^(?:fake-)?grok(?:\.(?:exe|ts|js|mjs|sh))?$/i;
+      const dshPat = /^(?:fake-)?dsh(?:\.(?:exe|ts|js|mjs|cjs|sh))?$/i;
       const isAgy = (basenameMatches(exePath, agyPat) || argvPrefixMatches(argv, agyPat))
         && argv.includes("acp");
       const isGrok = (basenameMatches(exePath, grokPat) || argvPrefixMatches(argv, grokPat))
         && argv.includes("agent")
         && argv.includes("stdio");
-      return isAgy || isGrok;
+      const isDsh = (basenameMatches(exePath, dshPat) || argvPrefixMatches(argv, dshPat))
+        && argv.includes("acp");
+      return isAgy || isGrok || isDsh;
     }
     case "claude-sdk-child": {
       const claudePat = /^(?:fake-)?claude(?:-[a-z0-9._-]+)?(?:\.(?:exe|ts|js|mjs|sh))?$/i;
@@ -393,6 +396,10 @@ function runtimeToPerTurnChildKind(runtime: string): ManagedChildKind | null {
     case "antigravity-acp":
     case "grok":
     case "grok-build-acp":
+    case "deepseek-harness":
+    case "deepseek-harness-acp":
+    case "dsh":
+    case "dsh-acp":
       return "acp-turn-child";
     case "codex":
     case "codex-sdk":

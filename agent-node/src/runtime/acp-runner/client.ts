@@ -73,6 +73,10 @@ export class GrokAcpClient extends EventEmitter {
   // this. `requestWithIdleTimeout()` reads it to decide whether the request
   // is genuinely silent or merely long-running while still streaming.
   private lastIncomingAt = Date.now();
+  /** Bounded cache of `toolCallId -> title` observed on `session/update` tool_call frames
+   *  so `session/request_permission` handlers without `toolCall.kind` (e.g. dsh-acp) can still
+   *  enforce restricted tool allowlists. */
+  private toolCallTitles = new Map<string, string>();
 
   /**
    * 运行时标签（`grok` / `antigravity`），只用于错误文案与日志。
@@ -96,7 +100,7 @@ export class GrokAcpClient extends EventEmitter {
     return this.lastIncomingAt;
   }
 
-  start(opts: { cwd?: string; env?: NodeJS.ProcessEnv; isolatedEnv?: boolean; replaceEnv?: boolean; omitEnvKeys?: Iterable<string>; binary?: string; model?: string; argv?: string[]; nodeDir?: string; warn?: (msg: string) => void } = {}): void {
+  start(opts: { cwd?: string; env?: NodeJS.ProcessEnv; isolatedEnv?: boolean; replaceEnv?: boolean; omitEnvKeys?: Iterable<string>; extraAllowedEnvKeys?: ReadonlySet<string>; binary?: string; model?: string; argv?: string[]; nodeDir?: string; warn?: (msg: string) => void } = {}): void {
     if (this.child) throw new Error(`${this.runtimeLabel} ACP client already started`);
     this.cwd = resolve(opts.cwd ?? process.cwd());
     const bin = opts.binary ?? "grok";
@@ -111,7 +115,10 @@ export class GrokAcpClient extends EventEmitter {
       ? { ...(opts.env ?? {}) }
       : opts.replaceEnv === false
         ? { ...process.env, ...opts.env }
-        : { ...projectAcpInheritedEnv(process.env), ...filterAcpExplicitEnv(opts.env, process.env) };
+        : {
+            ...projectAcpInheritedEnv(process.env, process.platform, opts.extraAllowedEnvKeys),
+            ...filterAcpExplicitEnv(opts.env, process.env, opts.extraAllowedEnvKeys),
+          };
     if (opts.omitEnvKeys) {
       for (const key of opts.omitEnvKeys) delete spawnEnv[key];
     }
@@ -342,6 +349,17 @@ export class GrokAcpClient extends EventEmitter {
     }
 
     if ("method" in msg && msg.method) {
+      if (msg.method === "session/update") {
+        const params = asRecord(msg.params);
+        const update = asRecord(params?.update);
+        if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string" && typeof update.title === "string") {
+          if (this.toolCallTitles.size >= 512) {
+            const oldest = this.toolCallTitles.keys().next().value;
+            if (oldest !== undefined) this.toolCallTitles.delete(oldest);
+          }
+          this.toolCallTitles.set(update.toolCallId, update.title);
+        }
+      }
       this.emit(msg.method, msg.params);
       this.emit("notification", msg);
     } else {
@@ -392,7 +410,11 @@ export class GrokAcpClient extends EventEmitter {
     if (method === "session/request_permission") {
       const options = Array.isArray(p.options) ? p.options.map(asRecord).filter(Boolean) as Record<string, unknown>[] : [];
       if (this.permissions) {
-        return acpPermissionDecision(this.permissions, asRecord(p.toolCall)?.kind, options);
+        const toolCall = asRecord(p.toolCall);
+        const cachedTitle = typeof toolCall?.title === "string"
+          ? toolCall.title
+          : (typeof toolCall?.toolCallId === "string" ? this.toolCallTitles.get(toolCall.toolCallId) : undefined);
+        return acpPermissionDecision(this.permissions, toolCall?.kind, options, cachedTitle);
       }
       const allowOnce =
         options.find((option) => option.optionId === "allow-once")

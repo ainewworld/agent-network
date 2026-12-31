@@ -48,6 +48,7 @@ export const RUNTIMES = [
   "opencode-cli",
   "antigravity-acp",
   "pi-cli",
+  "deepseek-harness-acp",
 ] as const;
 export type Runtime = typeof RUNTIMES[number];
 

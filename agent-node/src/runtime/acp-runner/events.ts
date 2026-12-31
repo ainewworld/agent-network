@@ -26,6 +26,9 @@ export interface GrokTurnState {
   modelChanges: number;
   /** #1958 — model id the CLI process reports (`_x.ai/models/update`); informational. */
   processModelId?: string;
+  /** Standard ACP `usage_update` context occupancy (`used` tokens and `size` context window). */
+  usageUsed?: number;
+  usageSize?: number;
 }
 
 export interface ReduceResult {
@@ -38,7 +41,8 @@ export interface ReduceResult {
     | "replay_skipped"
     | "ignored"
     | "warning"
-    | "model_changed";
+    | "model_changed"
+    | "usage_update";
 }
 
 export function newGrokTurnState(sessionId?: string): GrokTurnState {
@@ -129,6 +133,18 @@ export function reduceGrokAcpNotification(
   if (updateType === "tool_call" || updateType === "tool_call_update") {
     state.toolCalls++;
     return { state, consumed: true, kind: "tool_call" };
+  }
+
+  if (updateType === "usage_update") {
+    const used = update?.used;
+    const size = update?.size;
+    if (typeof used === "number" && Number.isFinite(used) && used >= 0) {
+      state.usageUsed = Math.round(used);
+    }
+    if (typeof size === "number" && Number.isFinite(size) && size > 0) {
+      state.usageSize = Math.round(size);
+    }
+    return { state, consumed: true, kind: "usage_update" };
   }
 
   return { state, consumed: false, kind: "ignored" };

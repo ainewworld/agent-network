@@ -22,7 +22,8 @@ export type RuntimeName =
   | "opencode-cli"
   | "codex-app-server"
   | "antigravity-acp"
-  | "pi-cli";
+  | "pi-cli"
+  | "deepseek-harness-acp";
 
 /** 一个 runtime 复用的是哪种**外部登录态**，而不是 API key。 */
 export type ReusedLogin = "claude" | "codex" | "grok" | "antigravity";
@@ -64,6 +65,7 @@ export const SUPPORTED_RUNTIME_NAMES: readonly RuntimeName[] = [
   "opencode-cli",
   "antigravity-acp",
   "pi-cli",
+  "deepseek-harness-acp",
 ] as const;
 
 // Subset of Profile fields this helper inspects. Keeping it narrow so
@@ -114,6 +116,13 @@ function canonicalizeRuntime(runtime: string): RuntimeName | undefined {
   if (runtime === "opencode" || runtime === "opencode-cli") return "opencode-cli";
   // Pi Coding Agent (`@mariozechner/pi-coding-agent` / `pi --mode json`).
   if (runtime === "pi" || runtime === "pi-cli" || runtime === "pi-coding-agent") return "pi-cli";
+  // DeepSeek Harness (`@deepseek-ai/dsh` / `dsh --profile acp`).
+  if (
+    runtime === "deepseek-harness-acp" ||
+    runtime === "deepseek-harness" ||
+    runtime === "dsh-acp" ||
+    runtime === "dsh"
+  ) return "deepseek-harness-acp";
   return undefined;
 }
 

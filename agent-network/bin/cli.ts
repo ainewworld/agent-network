@@ -3810,6 +3810,7 @@ function detectInstalledPackages() {
     claude: detectCommandVersion("claude", "claude CLI"),
     codex: detectCommandVersion("codex", "codex CLI"),
     pi: detectCommandVersion("pi", "pi CLI"),
+    dsh: detectCommandVersion("dsh", "dsh CLI"),
     // Bun 不是「可选运行时」,它是本机跑 hub 的硬前置:`anet hub start` 在
     // 缺 bun/bunx 时直接 process.exit(1)(见 hub start 里的前置校验)。
     // 此前自报里完全不提它,用户只能撞上去才知道 —— 这正是本次要修的。
@@ -3984,6 +3985,7 @@ async function setupCommand() {
         value: "claude-agent-sdk",
       },
       { name: `pi-cli — Pi Coding Agent${isInstalled(versions.agentNode) && isInstalled(versions.pi) ? "（已就绪 ✅）" : "（需要安装 agent-node + pi CLI）"}`, value: "pi-cli" },
+      { name: `deepseek-harness-acp — DeepSeek Harness（headless ACP）${isInstalled(versions.agentNode) && isInstalled(versions.dsh) ? "（已就绪 ✅）" : "（需要安装 agent-node + dsh CLI）"}`, value: "deepseek-harness-acp" },
     ],
   });
 
@@ -4007,10 +4009,11 @@ async function setupCommand() {
   if (runtimeSelections.includes("grok-build-acp") && !isInstalled(versions.agentNode) && !runtimeSelections.includes("grok-build-cli")) {
     addPackage("@sleep2agi/agent-node");
   }
-  if ((runtimeSelections.includes("antigravity-acp") || runtimeSelections.includes("pi-cli")) && !isInstalled(versions.agentNode) && !runtimeSelections.includes("grok-build-cli")) {
+  if ((runtimeSelections.includes("antigravity-acp") || runtimeSelections.includes("pi-cli") || runtimeSelections.includes("deepseek-harness-acp")) && !isInstalled(versions.agentNode) && !runtimeSelections.includes("grok-build-cli")) {
     addPackage("@sleep2agi/agent-node");
   }
   if (runtimeSelections.includes("pi-cli") && !isInstalled(versions.pi)) addPackage("@mariozechner/pi-coding-agent");
+  if (runtimeSelections.includes("deepseek-harness-acp") && !isInstalled(versions.dsh)) addPackage("@deepseek-ai/dsh");
   if (runtimeSelections.includes("grok-build-cli") && !isInstalled(versions.agentNode)) {
     addPackage("@sleep2agi/agent-node@preview");
   }
@@ -4050,10 +4053,11 @@ async function setupCommand() {
   if (runtimeSelections.includes("claude-code-cli")) {
     console.log(`  ${isInstalled(verified.claude) ? "✅" : "❌"} ${formatDetectedVersion(verified.claude)}`);
   }
-  if (runtimeSelections.includes("codex-sdk") || runtimeSelections.includes("claude-agent-sdk") || runtimeSelections.includes("grok-build-acp") || runtimeSelections.includes("grok-build-cli") || runtimeSelections.includes("antigravity-acp") || runtimeSelections.includes("pi-cli")) {
+  if (runtimeSelections.includes("codex-sdk") || runtimeSelections.includes("claude-agent-sdk") || runtimeSelections.includes("grok-build-acp") || runtimeSelections.includes("grok-build-cli") || runtimeSelections.includes("antigravity-acp") || runtimeSelections.includes("pi-cli") || runtimeSelections.includes("deepseek-harness-acp")) {
     console.log(`  ${isInstalled(verified.agentNode) ? "✅" : "❌"} ${formatDetectedVersion(verified.agentNode)}`);
   }
   if (runtimeSelections.includes("pi-cli")) console.log(`  ${isInstalled(verified.pi) ? "✅" : "❌"} ${formatDetectedVersion(verified.pi)}`);
+  if (runtimeSelections.includes("deepseek-harness-acp")) console.log(`  ${isInstalled(verified.dsh) ? "✅" : "❌"} ${formatDetectedVersion(verified.dsh)}`);
   if (runtimeSelections.includes("codex-sdk")) {
     console.log(`  ${isInstalled(verified.codex) ? "✅" : "❌"} ${formatDetectedVersion(verified.codex)}`);
   }
@@ -4859,6 +4863,7 @@ function checkRuntimeDependency(
     console.warn(`[anet] Install first: curl -fsSL https://antigravity.google/cli/install.sh | bash`);
   }
   if (runtime === "pi-cli" && !commandExists(piCliBinary())) for (const l of piMissingCliWarningLines()) console.warn(l);
+  if (runtime === "deepseek-harness-acp" && !commandExists(dshCliBinary())) for (const l of dshMissingCliWarningLines()) console.warn(l);
   // RFC-030 — codex-app-server (codex TUI bridge) runs a standalone
   // `codex app-server`, so it needs the `codex` CLI on PATH (same binary
   // as codex-sdk, but the app-server subcommand). agent-node itself is
@@ -6748,6 +6753,7 @@ function createRuntimeChoices() {
     { value: "antigravity-acp", name: "antigravity-acp — Google Antigravity（headless ACP）, 复用 `agy` 的 Google 登录态（版本钉 1.5.13）" },
     { value: "opencode-cli", name: "opencode-cli — 公版 OpenCode CLI, Anthropic/OpenAI preset (RFC-029)" },
     { value: "pi-cli", name: "pi-cli — Pi Coding Agent (@mariozechner/pi-coding-agent), 通过 `pi --mode json` 运行" },
+    { value: "deepseek-harness-acp", name: "deepseek-harness-acp — DeepSeek Harness (@deepseek-ai/dsh), 通过 `dsh --profile acp` 运行" },
     // Owner decision 2026-09-25: Grok co-presence is experimental — listed last,
     // behind the default ACP choice, with its limitations on the same line.
     { value: "grok-build-cli", name: `grok-build-cli — Grok 共存 TUI（实验性 / experimental）— ${GROK_COPRESENCE_EXPERIMENTAL_NOTE_ZH}` },
@@ -6818,7 +6824,7 @@ async function createInteractiveCommand() {
 
 This wizard creates one agent node for this project:
   - node config: .anet/nodes/<node-name>/config.json
-  - runtime: claude-agent-sdk / claude-code-cli / codex-sdk / codex-app-server / grok-build-acp / grok-build-cli / opencode-cli / antigravity-acp / pi-cli
+  - runtime: claude-agent-sdk / claude-code-cli / codex-sdk / codex-app-server / grok-build-acp / grok-build-cli / opencode-cli / antigravity-acp / pi-cli / deepseek-harness-acp
   - optional Telegram channel: text + images from an allowlist user
 `);
 
@@ -6874,6 +6880,7 @@ This wizard creates one agent node for this project:
   } else if (pickedRuntime === "opencode-cli") {
     await configureOpencodeRuntime(opts, true);
   } else if (pickedRuntime === "pi-cli") { opts.runtime = "pi-cli"; console.log(`[anet] 请确保已安装 Pi CLI (${PI_CLI_INSTALL_CMD}) 并配置对应 Provider API Key 或登录`);
+  } else if (pickedRuntime === "deepseek-harness-acp") { opts.runtime = "deepseek-harness-acp"; console.log(`[anet] 请确保已安装 DeepSeek Harness CLI (${DSH_CLI_INSTALL_CMD}) 并配置 DEEPSEEK_API_KEY 或 ~/.dsh/.credentials.yaml`);
   } else {
     // claude-agent-sdk — flow continues into vendor + model picker.
     const sel = await selectVendorAndModel();
@@ -7082,7 +7089,7 @@ async function createCommand(idOverride?: string) {
       console.error(`\n  ❌ --batch 与 --runtime 不能同用。`);
       console.error(`\n     --batch 多节点向导的运行时只能来自内置 vendor 预设`);
       console.error(`     (claude-agent-sdk / claude-code-cli / codex-sdk),它无法表达`);
-      console.error(`     opencode-cli、grok-build-acp、grok-build-cli、codex-app-server、antigravity-acp、pi-cli。`);
+      console.error(`     opencode-cli、grok-build-acp、grok-build-cli、codex-app-server、antigravity-acp、pi-cli、deepseek-harness-acp。`);
       console.error(`\n     要指定这些运行时,去掉 --batch,按单节点创建:`);
       console.error(`       anet node create <name> --runtime <runtime>\n`);
       process.exit(1);
@@ -7094,7 +7101,7 @@ async function createCommand(idOverride?: string) {
   const id = idOverride || args[1];
   if (!id) return createInteractiveCommand();
   if (id.startsWith("--")) {
-    console.error("Usage: anet node create <node-name> [--runtime claude-agent-sdk|claude-code-cli|codex-sdk|codex-app-server|grok-build-acp|grok-build-cli|opencode-cli|antigravity-acp|pi-cli] [--model ...] [--tools ...]");
+    console.error("Usage: anet node create <node-name> [--runtime claude-agent-sdk|claude-code-cli|codex-sdk|codex-app-server|grok-build-acp|grok-build-cli|opencode-cli|antigravity-acp|pi-cli|deepseek-harness-acp] [--model ...] [--tools ...]");
     console.error("Or run fully interactive: anet node create");
     process.exit(1);
   }
@@ -7196,6 +7203,7 @@ async function createCommand(idOverride?: string) {
   } else if (opts.runtime === "opencode-cli") {
     await configureOpencodeRuntime(opts, Boolean(process.stdin.isTTY));
   } else if (opts.runtime === "pi-cli") { console.log(`[anet] 请确保已安装 Pi CLI (${PI_CLI_INSTALL_CMD}) 并配置对应 Provider API Key 或登录`);
+  } else if (opts.runtime === "deepseek-harness-acp") { console.log(`[anet] 请确保已安装 DeepSeek Harness CLI (${DSH_CLI_INSTALL_CMD}) 并配置 DEEPSEEK_API_KEY 或 ~/.dsh/.credentials.yaml`);
   } else {
     // Either claude-agent-sdk (explicit / picker-default) or undefined runtime
     // — fall through to vendor selection. credAlreadyProvided also skips since
@@ -8162,7 +8170,7 @@ async function launchAgent(id: string, forceNewSession = false, hubOverride?: st
     runtime === "codex-app-server" ||
     runtime === "claude-agent-sdk" ||
     runtime === "grok-build-acp" || runtime === "grok-build-cli" ||
-    runtime === "opencode-cli" || runtime === "antigravity-acp" || runtime === "pi-cli"
+    runtime === "opencode-cli" || runtime === "antigravity-acp" || runtime === "pi-cli" || runtime === "deepseek-harness-acp"
   ) {
     // spawn agent-node
     const agentArgs = [
@@ -20386,6 +20394,7 @@ function findExtractedAgentNodePayloads(): { path: string; uid: number; mode: nu
 }
 
 import { isAgentNodeLaunchRuntime, PI_CLI_INSTALL_CMD, piCliBinary, piMissingCliWarningLines, probePiCli } from "../src/pi-runtime-cli";
+import { DSH_CLI_INSTALL_CMD, dshCliBinary, dshMissingCliWarningLines, probeDshCli } from "../src/dsh-runtime-cli";
 
 async function doctorCommand() {
   const fix = args.includes("--fix");
@@ -20690,6 +20699,9 @@ async function doctorCommand() {
   const piProbe = probePiCli();
   if (piProbe.installed) check("Pi CLI", true, piProbe.detail);
   else warning("Pi CLI", piProbe.detail);
+  const dshProbe = probeDshCli();
+  if (dshProbe.installed) check("DeepSeek Harness CLI", true, dshProbe.detail);
+  else warning("DeepSeek Harness CLI", dshProbe.detail);
   // #514 — existing nodes that already share one codex login are warned, never
   // refused; doctor is where an operator sees all such groups at once. Reads
   // only the published 8-hex fingerprint files (#1918), never a credential.

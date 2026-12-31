@@ -133,6 +133,16 @@ export function skillRootsForRuntime(runtime: string | null | undefined, ctx: Sk
         u(".claude/skills"),
         u(".anet/skills"),
       ];
+    case "deepseek-harness":
+    case "deepseek-harness-acp":
+    case "dsh":
+    case "dsh-acp":
+      return [
+        p(".dsh/skills", "project"),
+        p(".agents/skills", "project"),
+        u(".dsh/skills"),
+        u(".agents/skills"),
+      ];
     default:
       return [];
   }
@@ -192,7 +202,7 @@ function pathIsUnder(child: string, parent: string): boolean {
 }
 
 export type RuntimeSkillScope = "host_shared" | "node_isolated";
-export type SharedRuntimeId = "claude" | "grok" | "opencode" | "agy" | "codex";
+export type SharedRuntimeId = "claude" | "grok" | "opencode" | "agy" | "codex" | "dsh";
 
 export interface TeamSkillDest {
   dir: string;
@@ -218,6 +228,11 @@ export function sharedRuntimeId(runtime: string | null | undefined): SharedRunti
     case "antigravity-cli":
     case "agy":
       return "agy";
+    case "deepseek-harness":
+    case "deepseek-harness-acp":
+    case "dsh":
+    case "dsh-acp":
+      return "dsh";
     default:
       return null;
   }
@@ -276,6 +291,14 @@ export function teamSkillDests(runtime: string | null | undefined, ctx: SkillCon
         { dir: path.join(home, ".agents", "skills"), label: "~/.agents/skills", machineWide: true, runtimeId: "agy" },
         { dir: path.join(home, ".gemini", "skills"), label: "~/.gemini/skills", machineWide: true, runtimeId: "agy" },
       ];
+    case "deepseek-harness":
+    case "deepseek-harness-acp":
+    case "dsh":
+    case "dsh-acp":
+      return [
+        { dir: path.join(home, ".dsh", "skills"), label: "~/.dsh/skills", machineWide: true, runtimeId: "dsh" },
+        { dir: path.join(home, ".agents", "skills"), label: "~/.agents/skills", machineWide: true, runtimeId: "dsh" },
+      ];
     default:
       return [];
   }
@@ -290,7 +313,7 @@ export function teamSkillDest(runtime: string | null | undefined, ctx: SkillCont
 export function allKnownTeamSkillDests(ctx: SkillContext): TeamSkillDest[] {
   const seen = new Set<string>();
   const out: TeamSkillDest[] = [];
-  for (const rt of ["antigravity-acp", "claude", "codex", "grok", "opencode"]) {
+  for (const rt of ["antigravity-acp", "claude", "codex", "deepseek-harness-acp", "grok", "opencode"]) {
     for (const d of teamSkillDests(rt, ctx)) {
       const key = path.resolve(d.dir);
       if (seen.has(key)) continue;
@@ -312,6 +335,14 @@ function runtimeFamily(runtime: string | null | undefined): string {
     runtime === "agy"
   ) {
     return "antigravity";
+  }
+  if (
+    runtime === "deepseek-harness" ||
+    runtime === "deepseek-harness-acp" ||
+    runtime === "dsh" ||
+    runtime === "dsh-acp"
+  ) {
+    return "deepseek-harness";
   }
   return "该运行时";
 }

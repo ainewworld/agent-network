@@ -88,6 +88,10 @@ export interface AcpWarmSessionEntry {
   modelSource: GrokModelSource;
   catalog?: GrokCatalogSnapshot | null;
   appliedConfig?: Record<string, string>;
+  /** Latest ACP `configOptions` snapshot for runtimes using `session/set_config_option` model selection. */
+  configOptions?: readonly unknown[];
+  /** When true, send a best-effort `session/close` before closing the ACP child process. */
+  closeSessionBeforeExit?: boolean;
   alive: boolean;
   /** Removes the warm manager's single exit/error listeners from `client`. */
   detachLifecycle: () => void;
@@ -165,9 +169,15 @@ export function computeAcpWarmContextKey(params: AcpWarmContextParams): string {
 
 function closeEntryOnce(entry: AcpWarmSessionEntry): Promise<void> {
   if (!entry.closePromise) {
+    const shouldCloseSession = entry.closeSessionBeforeExit === true && entry.alive;
     entry.alive = false;
     entry.detachLifecycle();
-    entry.closePromise = entry.client.close().catch(() => undefined);
+    entry.closePromise = (async () => {
+      if (shouldCloseSession) {
+        await entry.client.request("session/close", { sessionId: entry.sessionId }, 2_000).catch(() => undefined);
+      }
+      await entry.client.close(shouldCloseSession ? 2_000 : 1_000).catch(() => undefined);
+    })();
   }
   return entry.closePromise;
 }
@@ -336,6 +346,8 @@ export class AcpWarmSessionManager {
     modelSource: GrokModelSource;
     catalog?: GrokCatalogSnapshot | null;
     appliedConfig?: Record<string, string>;
+    configOptions?: readonly unknown[];
+    closeSessionBeforeExit?: boolean;
     turnGeneration: number;
   }): Promise<boolean> {
     if (this.closed || this.idleTtlMs <= 0 || params.turnGeneration !== this.generation) {
@@ -356,6 +368,8 @@ export class AcpWarmSessionManager {
       modelSource: params.modelSource,
       catalog: params.catalog ?? null,
       appliedConfig: params.appliedConfig ? { ...params.appliedConfig } : undefined,
+      ...(params.configOptions ? { configOptions: params.configOptions } : {}),
+      ...(params.closeSessionBeforeExit ? { closeSessionBeforeExit: true } : {}),
       alive: true,
       detachLifecycle: () => undefined,
     };
@@ -408,12 +422,14 @@ export class AcpWarmSessionManager {
       modelSource?: GrokModelSource;
       catalog?: GrokCatalogSnapshot | null;
       appliedConfig?: Record<string, string>;
+      configOptions?: readonly unknown[];
     },
   ): void {
     if (patch.effectiveModel !== undefined) entry.effectiveModel = patch.effectiveModel;
     if (patch.modelSource !== undefined) entry.modelSource = patch.modelSource;
     if (patch.catalog !== undefined) entry.catalog = patch.catalog;
     if (patch.appliedConfig !== undefined) entry.appliedConfig = { ...patch.appliedConfig };
+    if (patch.configOptions !== undefined) entry.configOptions = patch.configOptions;
   }
 
   /** Evict and cleanly close a specific entry (on error, cancel, or mismatch). */

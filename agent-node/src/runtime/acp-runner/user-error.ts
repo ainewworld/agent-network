@@ -28,21 +28,26 @@ const BALANCE_EXHAUSTED_RE = /402\s*Payment\s*Required|usage balance exhausted/i
 
 const NETWORK_REQWEST_RE = /reqwest error\b[^\n]*error sending request for url/i;
 
+const MISSING_CREDENTIAL_RE = /\b(MISSING_CREDENTIAL|INVALID_CREDENTIAL)\b/i;
+
 function displayNameFor(runtimeLabel: string): string {
   if (runtimeLabel === "antigravity") return "Antigravity";
   if (runtimeLabel === "grok") return "Grok";
+  if (runtimeLabel === "deepseek-harness") return "DeepSeek Harness";
   return runtimeLabel;
 }
 
 function cliCommandFor(runtimeLabel: string): string {
   if (runtimeLabel === "antigravity") return "agy";
   if (runtimeLabel === "grok") return "grok";
+  if (runtimeLabel === "deepseek-harness") return "dsh";
   return runtimeLabel;
 }
 
 function loginCommandFor(runtimeLabel: string): string {
   if (runtimeLabel === "antigravity") return "agy acp --login";
   if (runtimeLabel === "grok") return "grok login";
+  if (runtimeLabel === "deepseek-harness") return "DEEPSEEK_API_KEY 或 dsh web 登录";
   return `${runtimeLabel} login`;
 }
 
@@ -82,6 +87,11 @@ export function formatAcpUserError(runtimeLabel: string, err: unknown): string |
   // 1. Not logged in (verbatim from agy acp -32603 / agy models / selectAuthMethod).
   if (NOT_LOGGED_IN_RE.test(combined)) {
     return `这台机器上的 ${name} 还没有登录。请在那台机器的终端里运行 \`${loginCommandFor(runtimeLabel)}\` 完成登录，然后再发一次。`;
+  }
+
+  // 1b. Missing / invalid model credentials (verbatim from DeepSeek Harness LLM adapters).
+  if (runtimeLabel === "deepseek-harness" && MISSING_CREDENTIAL_RE.test(combined)) {
+    return `这台机器上的 ${name} 缺少有效的模型凭据（如 DEEPSEEK_API_KEY 或 ~/.dsh/.credentials.yaml）。请配置凭据后再发一次。`;
   }
 
   // 2. CLI binary missing (Node spawn ENOENT or readiness missingBinary).

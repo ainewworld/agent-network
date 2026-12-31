@@ -261,7 +261,7 @@ export function validateLocalPatch(
     if (!ALLOWED_FLAGS.has(key)) {
       return { field: `flags.${key}`, reason: "not in local allowlist" };
     }
-    if (key === "modelReasoningEffort" && isGrokAcpRuntime(opts?.runtime)) {
+    if (key === "modelReasoningEffort" && (isGrokAcpRuntime(opts?.runtime) || isDeepSeekHarnessRuntime(opts?.runtime))) {
       if (!isModelReasoningEffort(val)) {
         return { field: "flags.modelReasoningEffort", reason: `must be one of ${REASONING_EFFORT_VALUES.join("/")}` };
       }
@@ -340,6 +340,17 @@ export function isGrokAcpRuntime(runtime: string | null | undefined): boolean {
   return !!runtime && GROK_ACP_RUNTIME_LABELS.has(runtime);
 }
 
+const DEEPSEEK_HARNESS_RUNTIME_LABELS = new Set<string>([
+  "deepseek-harness-acp",
+  "deepseek-harness",
+  "dsh-acp",
+  "dsh",
+]);
+
+export function isDeepSeekHarnessRuntime(runtime: string | null | undefined): boolean {
+  return !!runtime && DEEPSEEK_HARNESS_RUNTIME_LABELS.has(runtime);
+}
+
 /** Classify whether a patch needs restart vs hot apply. Empty patch
  * → "restart_only" (used by restart_node tool). Mirrors hub helper —
  * see config-apply-validate.ts. */
@@ -378,6 +389,16 @@ export function computeApplyMode(patch: ConfigPatch, opts?: {
   if (
     opts?.grokHotConfigCapable === true
     && isGrokAcpRuntime(opts?.runtime)
+    && !hasChannels
+    && flagKeys.every((k) => k === "modelReasoningEffort")
+    && (hasModel || flagKeys.length > 0)
+  ) {
+    return "hot";
+  }
+  // DeepSeek Harness (`dsh --profile acp`) supports hot `session/set_config_option`
+  // for both `model` and `reasoning_effort` on the live warm ACP session.
+  if (
+    isDeepSeekHarnessRuntime(opts?.runtime)
     && !hasChannels
     && flagKeys.every((k) => k === "modelReasoningEffort")
     && (hasModel || flagKeys.length > 0)

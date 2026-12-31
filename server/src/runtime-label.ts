@@ -20,6 +20,10 @@ export function normalizeSessionRuntime(agent: unknown): string | null {
     pi: "pi-cli",
     "pi-cli": "pi-cli",
     "pi-coding-agent": "pi-cli",
+    dsh: "deepseek-harness-acp",
+    "dsh-acp": "deepseek-harness-acp",
+    "deepseek-harness": "deepseek-harness-acp",
+    "deepseek-harness-acp": "deepseek-harness-acp",
   };
   if (exact[reported]) return exact[reported];
   if (agent === "http-api" || agent === "http" || agent === "api") return "http-api";

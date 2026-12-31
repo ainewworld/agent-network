@@ -103,7 +103,14 @@ const PI_RUNTIME_NAMES = new Set([
   "pi-coding-agent",
 ]);
 
-export type RuntimeBucket = "claude" | "codex" | "grok" | "opencode" | "antigravity" | "pi" | "unknown";
+const DEEPSEEK_HARNESS_RUNTIME_NAMES = new Set([
+  "deepseek-harness",
+  "deepseek-harness-acp",
+  "dsh",
+  "dsh-acp",
+]);
+
+export type RuntimeBucket = "claude" | "codex" | "grok" | "opencode" | "antigravity" | "pi" | "deepseek-harness" | "unknown";
 
 /** Map any user-facing runtime name to its canonical bucket (mirrors cli.ts RUNTIME_MAP). */
 export function runtimeBucket(rt: string | undefined | null): RuntimeBucket {
@@ -114,6 +121,7 @@ export function runtimeBucket(rt: string | undefined | null): RuntimeBucket {
   if (OPENCODE_RUNTIME_NAMES.has(rt)) return "opencode";
   if (ANTIGRAVITY_RUNTIME_NAMES.has(rt)) return "antigravity";
   if (PI_RUNTIME_NAMES.has(rt)) return "pi";
+  if (DEEPSEEK_HARNESS_RUNTIME_NAMES.has(rt)) return "deepseek-harness";
   return "unknown";
 }
 

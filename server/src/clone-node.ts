@@ -76,6 +76,9 @@ const RUNTIME_LABEL_ALIASES: Readonly<Record<string, string>> = {
   agy: "antigravity-acp",
   pi: "pi-cli",
   "pi-coding-agent": "pi-cli",
+  dsh: "deepseek-harness-acp",
+  "dsh-acp": "deepseek-harness-acp",
+  "deepseek-harness": "deepseek-harness-acp",
   "codex-app-server-sdk": "codex-app-server",
   "grok-build-cli-sdk": "grok-build-cli",
 };
@@ -86,7 +89,7 @@ const AMBIGUOUS_RUNTIME_LABELS: Readonly<Record<string, readonly string[]>> = {
   "grok-sdk": ["grok-build-acp", "grok-build-cli"],
 };
 
-type RuntimeFamily = "claude" | "codex" | "grok" | "opencode" | "antigravity" | "pi";
+type RuntimeFamily = "claude" | "codex" | "grok" | "opencode" | "antigravity" | "pi" | "deepseek-harness";
 
 function runtimeFamily(raw: string | null | undefined): RuntimeFamily | null {
   if (!raw) return null;
@@ -98,6 +101,7 @@ function runtimeFamily(raw: string | null | undefined): RuntimeFamily | null {
   if (v === "opencode-cli" || v === "opencode-sdk" || v === "opencode") return "opencode";
   if (v === "antigravity-acp" || v === "antigravity-sdk" || v === "antigravity" || v === "antigravity-cli" || v === "agy") return "antigravity";
   if (v === "pi-cli" || v === "pi" || v === "pi-coding-agent") return "pi";
+  if (v === "deepseek-harness-acp" || v === "deepseek-harness" || v === "dsh-acp" || v === "dsh") return "deepseek-harness";
   return null;
 }
 
@@ -286,6 +290,13 @@ export function sessionContractForRuntime(runtime: string): SessionContract {
       mode: "unsupported",
       runtime,
       detail: "Pi Coding Agent (pi-cli) starts a fresh session when cloned instead of reusing the source conversation id.",
+    };
+  }
+  if (runtime === "deepseek-harness-acp") {
+    return {
+      mode: "unsupported",
+      runtime,
+      detail: "DeepSeek Harness ACP (deepseek-harness-acp) starts a fresh session when cloned instead of reusing the source conversation id.",
     };
   }
   return {

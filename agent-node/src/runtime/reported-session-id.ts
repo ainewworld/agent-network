@@ -8,6 +8,7 @@ export interface ReportedSessionIdInput {
   opencodeSessionId?: string;
   agySessionId?: string;
   piSessionId?: string;
+  dshSessionId?: string;
   codexAppServerThreadId?: string;
   fallbackSessionId?: string;
 }
@@ -26,6 +27,7 @@ export function resolveReportedSessionId(input: ReportedSessionIdInput): string 
   if (input.runtime === "grok") return input.grokSessionId;
   if (input.runtime === "antigravity") return input.agySessionId;
   if (input.runtime === "pi") return input.piSessionId || input.fallbackSessionId || undefined;
+  if (input.runtime === "deepseek-harness") return input.dshSessionId || input.fallbackSessionId || undefined;
   if (input.phase === "register" && input.runtime === "opencode") return input.opencodeSessionId;
   if (input.phase === "report_status" && input.runtime === "claude") return input.claudeSessionId;
   return input.fallbackSessionId || undefined;

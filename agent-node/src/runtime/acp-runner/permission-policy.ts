@@ -28,7 +28,35 @@ export function acpFileCapabilities(policy?: AcpPermissionPolicy) {
   };
 }
 
-function mayApprove(policy: AcpPermissionPolicy, kind: unknown): boolean {
+function mayApproveByTitle(policy: AcpPermissionPolicy, title: unknown): boolean {
+  if (typeof title !== "string") return false;
+  const name = title.trim().toLowerCase();
+  if (!name) return false;
+  if (policy.tools?.some((t) => t.toLowerCase() === name)) return true;
+  if (name === "bash" || name === "pwsh" || name === "shell" || name === "run_code" || name.startsWith("job_")) {
+    return permits(policy, "Bash");
+  }
+  if (name === "read" || name === "read_file" || name === "view_file" || name === "list_dir") {
+    return permits(policy, "Read");
+  }
+  if (name === "write" || name === "write_file" || name === "create_file") {
+    return permits(policy, "Write");
+  }
+  if (name === "edit" || name === "str_replace_editor" || name === "edit_file" || name === "apply_patch") {
+    return permits(policy, "Edit");
+  }
+  if (name === "grep" || name === "search" || name === "ripgrep") {
+    return permits(policy, "Grep");
+  }
+  if (name === "glob" || name === "find" || name === "find_files") {
+    return permits(policy, "Glob");
+  }
+  if (name === "web_fetch" || name === "webfetch") return permits(policy, "WebFetch");
+  if (name === "web_search" || name === "websearch") return permits(policy, "WebSearch");
+  return false;
+}
+
+function mayApprove(policy: AcpPermissionPolicy, kind: unknown, toolTitle?: unknown): boolean {
   if (!policy.autoApprove) return false;
   if (!policy.tools) return true;
   switch (kind) {
@@ -38,6 +66,10 @@ function mayApprove(policy: AcpPermissionPolicy, kind: unknown): boolean {
     // A coarse kind cannot distinguish the individual tools in the pair.
     case "edit": return permits(policy, "Write") && permits(policy, "Edit");
     case "search": return permits(policy, "Grep") && permits(policy, "Glob");
+    case undefined:
+    case null:
+    case "other":
+      return mayApproveByTitle(policy, toolTitle);
     default: return false;
   }
 }
@@ -46,11 +78,12 @@ export function acpPermissionDecision(
   policy: AcpPermissionPolicy,
   kind: unknown,
   options: ReadonlyArray<Record<string, unknown>>,
+  toolTitle?: unknown,
 ) {
   const select = (wanted: string) => options.find(option => option.kind === wanted
     && typeof option.optionId === "string" && option.optionId.length > 0
     && !options.some(other => other.optionId === option.optionId && other.kind !== wanted));
-  const once = mayApprove(policy, kind) ? select("allow_once") : undefined;
+  const once = mayApprove(policy, kind, toolTitle) ? select("allow_once") : undefined;
   const selected = once ?? select("reject_once");
   return selected
     ? { outcome: { outcome: "selected", optionId: selected.optionId } }

@@ -689,7 +689,7 @@ for (let i = 0; i < argv.length; i++) {
   --config <path>     配置文件 (.anet/nodes/<name>/config.json)
   --opencode-borrowed-attach <config>  Attach the exact existing borrowed V1 TUI
   --alias <name>      Agent 别名 / CommHub alias (必需)
-  --runtime <type>    claude-agent-sdk (default) | codex-sdk | codex-app-server | grok-build-acp | grok-build-cli | opencode-cli | antigravity-acp | pi-cli
+  --runtime <type>    claude-agent-sdk (default) | codex-sdk | codex-app-server | grok-build-acp | grok-build-cli | opencode-cli | antigravity-acp | pi-cli | deepseek-harness-acp
                       (claude-code-cli is NOT here: it runs via \`anet node start\`, not by passing --runtime to agent-node — see the Runtime section)
   --model <name>      AI 模型 (codex 默认: ${DEFAULT_CODEX_MODEL}, claude-agent-sdk 默认: 账号默认模型)
   --hub <url>         CommHub URL
@@ -713,6 +713,7 @@ Runtime:
   grok-build-cli    Grok Build CLI — headless 或 grokCopresence 共存 TUI 模式
   opencode-cli      opencode CLI — Anthropic/OpenAI vendor preset via ACP
   pi-cli            Pi Coding Agent (@mariozechner/pi-coding-agent) via "pi --mode json"
+  deepseek-harness-acp  DeepSeek Harness (@deepseek-ai/dsh) via "dsh --profile acp"
 
 Capabilities: ANET_CAPABILITY_GROK_COPRESENCE_V2 ANET_CAPABILITY_OPENCODE_BORROWED_TUI_V1
 Capabilities: ANET_CAPABILITY_SOURCE_RESUME_V1
@@ -1142,6 +1143,8 @@ const RUNTIME_MAP: Record<string, string> = {
   "antigravity-acp": "antigravity", "antigravity": "antigravity", "agy": "antigravity", "antigravity-cli": "antigravity",
   // Pi Coding Agent (`@mariozechner/pi-coding-agent` / `pi --mode json`)
   "pi-cli": "pi", "pi": "pi", "pi-coding-agent": "pi",
+  // DeepSeek Harness (`@deepseek-ai/dsh` / `dsh --profile acp`)
+  "deepseek-harness-acp": "deepseek-harness", "deepseek-harness": "deepseek-harness", "dsh-acp": "deepseek-harness", "dsh": "deepseek-harness",
 };
 // 🔴 `claude-code-cli` is intentionally NOT a key here (#909). Its execution lane lives in the LAUNCHER
 //    (`agent-network/bin/cli.ts` — `anet node start` → launchAgent → spawns the real `claude` CLI, ~:5096)
@@ -1166,7 +1169,7 @@ if (!Object.prototype.hasOwnProperty.call(RUNTIME_MAP, rawRuntime)) {
   console.error(`[${ALIAS}] Unsupported runtime "${rawRuntime}". Supported: ${supported}`);
   process.exit(1);
 }
-const RUNTIME = RUNTIME_MAP[rawRuntime] as "claude" | "codex" | "grok" | "opencode" | "codex-app-server" | "antigravity" | "pi";
+const RUNTIME = RUNTIME_MAP[rawRuntime] as "claude" | "codex" | "grok" | "opencode" | "codex-app-server" | "antigravity" | "pi" | "deepseek-harness";
 const RUNTIME_LABEL = rawRuntime; // 日志用原始名
 // `grok-build-cli` defaults to the compatible `grok -p` headless lane.
 // `grokCopresence:true` explicitly switches it to the single PTY-owner bridge
@@ -2299,7 +2302,7 @@ function turnControlCapabilities(): { turn_interrupt_capable: boolean; turn_stee
   const codexAppServer = RUNTIME === "codex-app-server";
   // ACP 运行时（antigravity，以及同一 runner 的 grok ACP）走 session/cancel 通知
   // Grok 的 CLI 模式不走 ACP，没有取消通道 ⇒ 不报能力。
-  const acpInterrupt = RUNTIME === "antigravity" || (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp");
+  const acpInterrupt = RUNTIME === "antigravity" || RUNTIME === "deepseek-harness" || (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp");
   const piInterrupt = RUNTIME === "pi";
   return {
     turn_interrupt_capable: opencodeCopresence || claudeInterrupt || codexAppServer || acpInterrupt || piInterrupt
@@ -2972,6 +2975,7 @@ const register = async () => {
     opencodeSessionId,
     agySessionId,
     piSessionId,
+    dshSessionId,
     codexAppServerThreadId,
     fallbackSessionId: SESSION_ID,
   });
@@ -2999,7 +3003,7 @@ const register = async () => {
     task: projectDirTask("idle") ?? "",
     // #1958 — grok / antigravity: prefer the agent's readback once a turn has run.
     // OpenCode V2: prefer the TUI-selected session model once polled.
-    model: (RUNTIME === "grok" ? grokEffectiveModel : RUNTIME === "opencode" ? opencodeEffectiveModel : RUNTIME === "antigravity" ? agyEffectiveModel : RUNTIME === "pi" ? piEffectiveModel : undefined) || MODEL || undefined,
+    model: (RUNTIME === "grok" ? grokEffectiveModel : RUNTIME === "opencode" ? opencodeEffectiveModel : RUNTIME === "antigravity" ? agyEffectiveModel : RUNTIME === "pi" ? piEffectiveModel : RUNTIME === "deepseek-harness" ? dshEffectiveModel : undefined) || MODEL || undefined,
     network_id: NETWORK_ID || undefined,
     host: getHostTelemetry(),
     process_telemetry: { ...getProcessTelemetry(), in_flight_count: Math.max(getInFlightCount(), activeCodexTimedOutTurn() ? 1 : 0) },
@@ -3404,6 +3408,7 @@ const reportStatus = async (rawStatus: string, rawTask?: string) => {
     claudeSessionId,
     agySessionId,
     piSessionId,
+    dshSessionId,
     codexAppServerThreadId,
     fallbackSessionId: SESSION_ID,
   });
@@ -3499,6 +3504,7 @@ const reportStatus = async (rawStatus: string, rawTask?: string) => {
       || (RUNTIME === "opencode" && OPENCODE_GENERATION === "v2" && opencodeEffectiveModel)
       || (RUNTIME === "antigravity" && (agyEffectiveModel || MODEL))
       || (RUNTIME === "pi" && (piEffectiveModel || MODEL))
+      || (RUNTIME === "deepseek-harness" && (dshEffectiveModel || MODEL))
       || (isCodexHubProviderRuntime() && fileConfig.role !== "host_supervisor" && currentCodexEffectiveModel())
       ? {
           model: RUNTIME === "grok"
@@ -3509,7 +3515,9 @@ const reportStatus = async (rawStatus: string, rawTask?: string) => {
                 ? (agyEffectiveModel || MODEL)
                 : RUNTIME === "pi"
                   ? (piEffectiveModel || MODEL)
-                  : (currentCodexEffectiveModel() ?? undefined),
+                  : RUNTIME === "deepseek-harness"
+                    ? (dshEffectiveModel || MODEL)
+                    : (currentCodexEffectiveModel() ?? undefined),
         }
       : {}),
     // #448 —— 分层健康(codex-app-server);旧 Hub 静默丢弃该键,不会拒整份上报。
@@ -3533,6 +3541,7 @@ const reportStatus = async (rawStatus: string, rawTask?: string) => {
       // 只在 antigravity 节点上报；老 daemon 没这个键 → 客户端回退「复制命令」。
       // 同时上报 agy_hot_model_capable: true，供 Hub / App 识别纯改模型支持无重启热切。
       ...(RUNTIME === "antigravity" ? { agy_login_capable: true, agy_hot_model_capable: true as const } : {}),
+      ...(RUNTIME === "deepseek-harness" ? { dsh_hot_model_capable: true as const } : {}),
       // #5332 —— 回合控制能力位：客户端据此决定显不显示「停止 / 打断并发送 / 插话」。
       // 只有真有通道的 runtime 才是 true；旧 Hub 会丢这两个键（客户端走白名单兜底）。
       ...turnControlCapabilities(),
@@ -3621,6 +3630,7 @@ const reportStatus = async (rawStatus: string, rawTask?: string) => {
       // keys are safe and older hubs drop them (non-strict object).
       ...(RUNTIME === "grok" && grokEffectiveModel ? { model_effective: grokEffectiveModel, model_source: grokModelSource } : {}),
       ...(RUNTIME === "antigravity" && agyEffectiveModel ? { model_effective: agyEffectiveModel, model_source: agyModelSource } : {}),
+      ...(RUNTIME === "deepseek-harness" && dshEffectiveModel ? { model_effective: dshEffectiveModel, model_source: dshModelSource } : {}),
       // #2293 —— 节点自报的 OpenCode V2 模型清单与 loopback 端点。
       // 🔴 必须在 **config_snapshot 里面**：report_status 的顶层 schema 不认这两个键，
       //    放在顶层会被**静默丢弃**（.159 首版就这样白跑过一次，2026-10-25 用独立验证节点发现）。
@@ -4480,6 +4490,9 @@ let grokSessionId: string | undefined = RUNTIME === "grok" ? (SESSION_ID || unde
 // 观测/排查，不再作为 resume 源。
 let agySessionId: string | undefined = undefined;
 let piSessionId: string | undefined = RUNTIME === "pi" ? (SESSION_ID || undefined) : undefined;
+let dshSessionId: string | undefined = RUNTIME === "deepseek-harness" ? (SESSION_ID || undefined) : undefined;
+let dshEffectiveModel: string | undefined;
+let dshModelSource: "readback" | "set_model" | "argv" | "default" | undefined;
 // 每次 agy acp --login 切号成功后递增：防止登录完成时仍在途的旧账号回合通过 onSession 把旧 sessionId 写回。
 let agyLoginGeneration = 0;
 // grokEffectiveModel / grokModelSource hoisted above Grok monitors (#6174/#6175) to avoid startup TDZ.
@@ -5040,6 +5053,13 @@ function ensureHotSecretsController(): HotSecretController | null {
           if (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp") {
             await import("./runtime/grok-build-acp/warm-session")
               .then((m) => m.invalidateGrokWarmSession("hot-secret-applied"))
+              .catch(() => undefined);
+          }
+          // 3c. deepseek-harness-acp keeps a warm `dsh --profile acp` child across turns;
+          //     invalidate it so the next turn spawns with the updated env snapshot while keeping dshSessionId.
+          if (RUNTIME === "deepseek-harness") {
+            await import("./runtime/deepseek-harness-acp/index")
+              .then((m) => m.invalidateDshWarmSession("hot-secret-applied"))
               .catch(() => undefined);
           }
           if (RUNTIME === "grok") {
@@ -6660,7 +6680,11 @@ async function processWithCodexStdio(
 // ══════════════════════════════════════
 function buildGrokCommhubPrompt(task: string, from: string, explicitTaskId?: string | null, orgGoalsBlock = nextOrgGoalsContextForTurn()): string {
   const currentTaskId = explicitTaskId || process.env.CURRENT_TASK_ID || "(unknown)";
-  const runtimeLabel = RUNTIME === "antigravity" ? "Antigravity ACP" : "Grok Build ACP";
+  const runtimeLabel = RUNTIME === "antigravity"
+    ? "Antigravity ACP"
+    : RUNTIME === "deepseek-harness"
+      ? "DeepSeek Harness ACP"
+      : "Grok Build ACP";
   const secretGuidance = currentNodeSecretKeysGuidance();
   return [
     `你是 ${ALIAS}，CommHub 网络中的 AI 节点。`,
@@ -7782,6 +7806,193 @@ async function processWithPi(
         piEffectiveModel = result.model;
       }
       clearInteractivePrompt("turn-completed");
+      return result.replyText || "（无回复）";
+    }
+    throw e;
+  }
+}
+
+async function closeDshWarmRuntime(reason: string): Promise<void> {
+  if (RUNTIME !== "deepseek-harness") return;
+  await import("./runtime/deepseek-harness-acp/index")
+    .then((m) => m.closeDshWarmSession(reason))
+    .catch((e: any) => {
+      warn(`[deepseek-harness] warm session close failed (${reason}): ${e?.message || e}`);
+    });
+}
+
+function resolveDshPatchPaths(): string[] {
+  const out: string[] = [];
+  const envRaw = process.env.DSH_ACP_PATCH;
+  if (envRaw) {
+    for (const part of envRaw.split(",")) {
+      if (part.trim()) out.push(part.trim());
+    }
+  }
+  const flagRaw = (fileConfig.flags as Record<string, unknown> | undefined)?.dshPatch;
+  if (typeof flagRaw === "string" && flagRaw.trim()) {
+    out.push(flagRaw.trim());
+  } else if (Array.isArray(flagRaw)) {
+    for (const item of flagRaw) {
+      if (typeof item === "string" && item.trim()) out.push(item.trim());
+    }
+  }
+  return out;
+}
+
+async function processWithDeepSeekHarness(
+  task: string,
+  from: string,
+  images?: string[],
+  evidence?: TaskRuntimeEvidenceReporter,
+  taskId?: string | null,
+  turnMeta?: {
+    deliveryId?: string;
+    slot?: number;
+    signal?: AbortSignal;
+    onPrimaryTurnBound?: (info: { sessionId?: string }) => void;
+  },
+): Promise<string> {
+  const {
+    checkDshReadiness,
+    getDefaultDshWarmSession,
+    invalidateDshWarmSession,
+    runDshAcpTurn,
+  } = await import("./runtime/deepseek-harness-acp/index");
+  const readiness = checkDshReadiness();
+  if (!readiness.ok) {
+    const err = new Error(readiness.message) as Error & { code?: string; userReplyText?: string };
+    if (readiness.missingBinary) err.code = "ENOENT";
+    if (readiness.userReplyText) {
+      err.userReplyText = readiness.userReplyText;
+    } else if (readiness.missingBinary) {
+      const { attachAcpUserReplyText } = await import("./runtime/acp-runner/user-error");
+      attachAcpUserReplyText(err, "deepseek-harness");
+    }
+    throw err;
+  }
+  if (images?.length) {
+    warn(`[deepseek-harness] image attachments received; sending text-only prompt for now (Phase 2 will forward standard ACP image blocks)`);
+  }
+
+  const { buildGrokMcpServers } = await import("./goals/loops-grok-wire");
+  const mcpServers = buildGrokMcpServers({
+    commhubUrl: COMMHUB_URL,
+    alias: ALIAS,
+    authToken: AUTH_TOKEN || undefined,
+    ...ACP_UPLOAD_MCP_ENTRY,
+    nodeDir: typeof NODE_DIR === "string" ? NODE_DIR : undefined,
+    nodeId: NODE_ID || undefined,
+    projectDir: process.cwd(),
+    uploadRoots: extractConfiguredUploadRoots(fileConfig, process.env),
+  });
+
+  const { grokAcpPolicy } = await import("./runtime/acp-runner/permission-policy");
+  const permissions = grokAcpPolicy(
+    fileConfig.tools ?? opts.tools,
+    fileConfig.flags?.dangerouslySkipPermissions,
+  );
+  const rawEffort = fileConfig.flags?.modelReasoningEffort;
+  const reasoningEffort = typeof rawEffort === "string" && rawEffort.trim() ? rawEffort.trim() : undefined;
+  const patchPaths = resolveDshPatchPaths();
+
+  const runOnce = (sessionId?: string) => {
+    let boundSessionId = sessionId;
+    return runDshAcpTurn({
+      prompt: buildGrokCommhubPrompt(task, from, taskId),
+      cwd: process.cwd(),
+      sessionId,
+      permissions,
+      ...(taskId ? { taskId } : {}),
+      ...(turnMeta?.deliveryId ? { deliveryId: turnMeta.deliveryId } : {}),
+      ...(turnMeta?.slot !== undefined ? { slot: turnMeta.slot } : {}),
+      ...(turnMeta?.signal ? { signal: turnMeta.signal } : {}),
+      model: MODEL || undefined,
+      reasoningEffort,
+      ...(patchPaths.length > 0 ? { patchPaths } : {}),
+      mcpServers,
+      warmSession: getDefaultDshWarmSession(),
+      hotModelSwitch: true,
+      timeoutMs: resolveAcpIdleTimeout({
+        envValue: process.env.ACP_IDLE_TIMEOUT_MS,
+        flagValue: fileConfig.flags?.acpIdleTimeoutMs,
+        legacyEnvValue: process.env.GROK_ACP_TIMEOUT_MS,
+        legacyFlagValue: fileConfig.flags?.grokAcpTimeoutMs,
+        defaultMs: 900_000,
+      }).valueMs,
+      onSession: (newSessionId: string) => {
+        boundSessionId = newSessionId;
+        dshSessionId = newSessionId;
+        writebackSession(newSessionId);
+      },
+      onUsage: (usage) => {
+        reportAcpTurnUsage(usage, taskId, boundSessionId);
+      },
+      onPhase: (phase) => {
+        localStreamBus.emitPhase(phase);
+        const stageUpdate = summarizePhaseForRemoteStage(phase);
+        if (stageUpdate) evidence?.reportStage?.(stageUpdate);
+      },
+      onLiveUpdate: (update) => {
+        emitAcpUpdateToBus(localStreamBus, update);
+        const stageUpdate = summarizeAcpUpdateForRemoteStage(update);
+        if (stageUpdate) evidence?.reportStage?.(stageUpdate);
+      },
+      shouldSuppressRetry: () => suppressActiveTurnRetries,
+      onSubmitted: turnMeta?.onPrimaryTurnBound
+        ? () => {
+            turnMeta.onPrimaryTurnBound?.({ sessionId: boundSessionId || dshSessionId || undefined });
+            evidence?.submitted?.();
+          }
+        : evidence?.submitted,
+      onConsumed: evidence?.consumed,
+      onStderr: (line) => {
+        observeInteractivePrompt(line);
+        if (localStreamBus.hasSubscribers()) {
+          localStreamBus.emit("stdout", { stream: "stderr", text: line });
+        }
+        debug(`[dsh-stderr] ${line}`);
+      },
+      nodeDir: nodeSecretsDir || NODE_DIR || undefined,
+      managedChildEnv: ownedManagedChildEnv(),
+      warn,
+    });
+  };
+
+  const recordDshModel = (result: { effectiveModel?: string; modelSource?: "readback" | "set_model" | "argv" | "default" }) => {
+    if (result.effectiveModel !== dshEffectiveModel || result.modelSource !== dshModelSource) {
+      dshEffectiveModel = result.effectiveModel;
+      dshModelSource = result.modelSource;
+      log(`[deepseek-harness] model=${result.effectiveModel ?? "(unknown)"} source=${result.modelSource ?? "unknown"}${MODEL && result.effectiveModel !== MODEL ? ` configured=${MODEL}` : ""}`);
+    }
+  };
+
+  const logDshWarmOutcome = (result: { reusedWarmSession?: boolean; warmMissReason?: string; hotSwitchedModel?: boolean; sessionId: string }) => {
+    const warmTag = result.reusedWarmSession
+      ? (result.hotSwitchedModel ? "hit(hot-model-switch)" : "hit")
+      : `miss(reason=${result.warmMissReason ?? "no_entry"})`;
+    log(`[deepseek-harness] warm=${warmTag} session=${String(result.sessionId).slice(0, 8)}`);
+  };
+
+  const firstSessionId = dshSessionId || undefined;
+  try {
+    const result = await runOnce(firstSessionId);
+    logDshWarmOutcome(result);
+    recordDshModel(result);
+    clearInteractivePrompt("turn-completed");
+    if (result.stopReason === "cancelled") throw new AcpTurnCancelledError(result.replyText);
+    return result.replyText || "（无回复）";
+  } catch (e: any) {
+    if (e instanceof AcpTurnCancelledError) throw e;
+    await invalidateDshWarmSession("turn failed");
+    if (firstSessionId && !suppressActiveTurnRetries) {
+      warn(`[deepseek-harness] resumed session ${firstSessionId.slice(0, 8)} failed (${e?.message || e}); retrying once with a fresh session`);
+      dshSessionId = undefined;
+      const result = await runOnce(undefined);
+      logDshWarmOutcome(result);
+      recordDshModel(result);
+      clearInteractivePrompt("turn-completed");
+      if (result.stopReason === "cancelled") throw new AcpTurnCancelledError(result.replyText);
       return result.replyText || "（无回复）";
     }
     throw e;
@@ -9748,6 +9959,9 @@ function think(
       if (RUNTIME === "pi") {
         return await processWithPi(task, from, images, evidence, taskId);
       }
+      if (RUNTIME === "deepseek-harness") {
+        return await processWithDeepSeekHarness(task, from, images, evidence, taskId);
+      }
       if (RUNTIME === "opencode") {
         // #1879 ③ —— 把 taskId 带进去，排队项才有归属。
         task = prependConfiguredSecretKeysHint(task, persistentSecretKeysHint.nextHint());
@@ -10510,7 +10724,7 @@ async function executeTurnInterrupt(
     ? (claudeAbort && !claudeAbort.signal.aborted ? (claudeAbort.abort(userClaudeAbort), { ok: true as const, interrupted: true as const }) : { ok: false as const, interrupted: false as const, reason: "no_active_turn" })
     : RUNTIME === "pi"
     ? (piAbort && !piAbort.signal.aborted ? (piAbort.abort(userPiAbort), { ok: true as const, interrupted: true as const }) : { ok: false as const, interrupted: false as const, reason: "no_active_turn" })
-    : (RUNTIME === "antigravity" || (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp"))
+    : (RUNTIME === "antigravity" || RUNTIME === "deepseek-harness" || (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp"))
     ? (() => {
         const acpOut = cancelActiveAcpTurn(selector, mode);
         if (!acpOut.ok && acpOut.reason === "no_active_turn" && selector?.taskId) {
@@ -12064,6 +12278,7 @@ async function processConfigUpdate(): Promise<void> {
       await Promise.allSettled([
         closeOpencodeRuntime("config restart_only"),
         closeAntigravityWarmRuntime("config restart_only"),
+        closeDshWarmRuntime("config restart_only"),
         closeGrokWarmRuntime("config restart_only"),
         closeCodexAppServerOnExit("config restart_only"),
       ]);
@@ -12088,7 +12303,9 @@ async function processConfigUpdate(): Promise<void> {
     const effectiveConfigRuntime = fileConfig?.runtime ?? (
       RUNTIME === "antigravity"
         ? "antigravity-acp"
-        : RUNTIME === "pi"
+        : RUNTIME === "deepseek-harness"
+          ? "deepseek-harness-acp"
+          : RUNTIME === "pi"
           ? "pi-cli"
           : RUNTIME === "codex-app-server"
           ? "codex-app-server"
@@ -12351,6 +12568,13 @@ async function processConfigUpdate(): Promise<void> {
         grokEffectiveModel = undefined;
         grokModelSource = undefined;
       }
+      if (RUNTIME === "deepseek-harness" && update.patch.model !== undefined) {
+        MODEL = update.patch.model;
+        // Clear prior turn's readback so model_effective awaits verification on the
+        // next warm `session/set_config_option(model)` hot-switch without restarting DSH.
+        dshEffectiveModel = undefined;
+        dshModelSource = undefined;
+      }
       applyDaemonExtraPath(fileConfig.daemonExtraPath);
       currentConfigRevision += 1;
       await callCommHub("ack_config_update", {
@@ -12358,7 +12582,7 @@ async function processConfigUpdate(): Promise<void> {
         status: "applied",
         new_revision: currentConfigRevision,
       });
-      log(`[config-apply] HOT applied ${updateId} → revision=${currentConfigRevision}${update.patch.model !== undefined && (RUNTIME === "antigravity" || (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp")) ? ` model=${MODEL}` : ""}`);
+      log(`[config-apply] HOT applied ${updateId} → revision=${currentConfigRevision}${update.patch.model !== undefined && (RUNTIME === "antigravity" || RUNTIME === "deepseek-harness" || (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp")) ? ` model=${MODEL}` : ""}`);
       void reportStatus(lastReportedStatus.status, lastReportedStatus.task).catch(() => {});
       return;
     }
@@ -12376,6 +12600,7 @@ async function processConfigUpdate(): Promise<void> {
     await Promise.allSettled([
       closeOpencodeRuntime("config restart"),
       closeAntigravityWarmRuntime("config restart"),
+      closeDshWarmRuntime("config restart"),
       closeGrokWarmRuntime("config restart"),
       closeCodexAppServerOnExit("config restart"),
     ]);
@@ -13170,6 +13395,17 @@ if (RUNTIME === "grok" && GROK_EXECUTION_MODE === "acp") {
   const { checkPiReadiness } = await import("./runtime/pi-cli/index");
   const probe = checkPiReadiness();
   log(`  [pi-cli] ${probe.message}; idle timeout=${resolvePiIdleTimeoutMs()}ms`);
+} else if (RUNTIME === "deepseek-harness") {
+  const { checkDshReadiness } = await import("./runtime/deepseek-harness-acp/index");
+  const probe = checkDshReadiness();
+  const t = resolveAcpIdleTimeout({
+    envValue: process.env.ACP_IDLE_TIMEOUT_MS,
+    flagValue: fileConfig.flags?.acpIdleTimeoutMs,
+    legacyEnvValue: process.env.GROK_ACP_TIMEOUT_MS,
+    legacyFlagValue: fileConfig.flags?.grokAcpTimeoutMs,
+    defaultMs: 900_000,
+  });
+  log(`  [deepseek-harness-acp] ${probe.message}; idle timeout=${t.valueMs}ms (source: ${t.knob ?? "default"})`);
 }
 
 // Validate token + show user/network info
@@ -14289,6 +14525,7 @@ const shutdown = async () => {
   await Promise.allSettled([
     closeOpencodeRuntime("signal shutdown"),
     closeAntigravityWarmRuntime("signal shutdown"),
+    closeDshWarmRuntime("signal shutdown"),
     closeGrokWarmRuntime("signal shutdown"),
     closeCodexAppServerOnExit("signal shutdown"),
   ]);

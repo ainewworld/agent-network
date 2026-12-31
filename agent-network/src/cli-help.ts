@@ -67,9 +67,9 @@ Create a new agent node in ./.anet/nodes/<name>/ and register it on the Hub.
 Options:
   --runtime <id>         claude-agent-sdk (default) | claude-code-cli | codex-sdk |
                          codex-app-server | grok-build-acp | grok-build-cli | opencode-cli |
-                         antigravity-acp | pi-cli
+                         antigravity-acp | pi-cli | deepseek-harness-acp
                          (aliases: grok = grok-build-acp, antigravity/agy = antigravity-acp,
-                         pi/pi-coding-agent = pi-cli)
+                         pi/pi-coding-agent = pi-cli, dsh/dsh-acp = deepseek-harness-acp)
   --model <id>           Model for the runtime
   --network <id|name>    Target network (id, unique id prefix, or exact name); skips
                          the interactive network picker for scripts/multi-network accounts

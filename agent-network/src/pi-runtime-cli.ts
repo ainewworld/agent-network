@@ -14,6 +14,7 @@ export const AGENT_NODE_LAUNCH_RUNTIMES: ReadonlySet<RuntimeName> = new Set<Runt
   "opencode-cli",
   "antigravity-acp",
   "pi-cli",
+  "deepseek-harness-acp",
 ]);
 
 export function isAgentNodeLaunchRuntime(runtime: RuntimeName): boolean {

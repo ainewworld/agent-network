@@ -226,6 +226,20 @@ const SPECS: Record<string, RuntimeSpec> = {
     loginHint: "配置对应 Provider 的 API Key 环境变量或在交互模式下运行 `pi` 完成登录",
     endpoint: "https://api.anthropic.com",
   },
+  "deepseek-harness-acp": {
+    cli: "dsh",
+    installHint: `安装 DeepSeek Harness CLI:npm i -g @deepseek-ai/dsh,${ON_CHILD_PATH}`,
+    authFiles: [".dsh/.credentials.yaml"],
+    authEnvKeys: [
+      "DEEPSEEK_API_KEY",
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "GEMINI_API_KEY",
+      "OPENROUTER_API_KEY",
+    ],
+    loginHint: "配置 DEEPSEEK_API_KEY 环境变量，或在终端运行 `dsh web` 完成登录/保存凭据（~/.dsh/.credentials.yaml）",
+    endpoint: "https://api.deepseek.com",
+  },
 };
 
 export const PROBED_RUNTIMES: readonly string[] = Object.keys(SPECS);

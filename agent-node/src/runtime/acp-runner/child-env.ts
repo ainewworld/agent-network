@@ -129,6 +129,7 @@ const ACP_WINDOWS_INHERITED_HOME_KEYS: readonly string[] = [
 export function projectAcpInheritedEnv(
   parentEnv: NodeJS.ProcessEnv,
   platform: GrokChildInheritedPlatform = process.platform,
+  extraAllowedKeys?: ReadonlySet<string>,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   const inherited: readonly string[] = platform === "win32"
@@ -159,6 +160,14 @@ export function projectAcpInheritedEnv(
     const value = parentEnv[key];
     if (value !== undefined && value !== "") env[key] = value;
   }
+  // Runtime-scoped explicit allowlist keys (e.g. DSH_* / provider keys for
+  // deepseek-harness-acp) — never widens the default Grok/AGY boundary.
+  if (extraAllowedKeys) {
+    for (const key of extraAllowedKeys) {
+      const value = parentEnv[key];
+      if (value !== undefined && value !== "") env[key] = value;
+    }
+  }
   return env;
 }
 
@@ -176,13 +185,14 @@ export function projectAcpInheritedEnv(
 export function filterAcpExplicitEnv(
   optsEnv: NodeJS.ProcessEnv | undefined,
   parentEnv: NodeJS.ProcessEnv,
+  extraAllowedKeys?: ReadonlySet<string>,
 ): NodeJS.ProcessEnv {
   if (!optsEnv) return {};
   const hotKeys = hotManagedEnvKeys();
   const filtered: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(optsEnv)) {
     if (value === undefined) continue;
-    if (ACP_CHILD_ENV_KEYS.has(key) || hotKeys.has(key)) {
+    if (ACP_CHILD_ENV_KEYS.has(key) || hotKeys.has(key) || extraAllowedKeys?.has(key)) {
       filtered[key] = value;
       continue;
     }

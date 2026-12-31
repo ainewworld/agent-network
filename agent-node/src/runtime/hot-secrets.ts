@@ -184,6 +184,8 @@ export function isHotSecretActivationSupported(input: HotSecretCapabilityInput):
       return input.grokExecutionMode !== 'cli';
     case 'antigravity': // antigravity-acp
       return true;
+    case 'deepseek-harness': // deepseek-harness-acp
+      return true;
     case 'opencode':
     default:
       return false;

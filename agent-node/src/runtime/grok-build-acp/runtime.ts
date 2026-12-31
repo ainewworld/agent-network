@@ -145,6 +145,48 @@ export interface GrokAcpTurnOptions {
    * （grok 继续用内置的两条规则）。
    */
   authMethodPreference?: readonly string[];
+  /**
+   * Standard ACP v1: servers that require no authentication advertise `authMethods: []`
+   * (e.g. DeepSeek Harness `dsh --profile acp`). When true, skip `authenticate` if
+   * `initialize` returned an empty `authMethods` list instead of failing closed.
+   */
+  skipAuthenticateIfEmpty?: boolean;
+  /**
+   * Standard ACP v1 session resumption RPC method. Defaults to `"session/load"` (Grok/AGY).
+   * `"session/resume"` targets standard ACP servers that omit `session/load` (e.g. dsh-acp).
+   * `"auto"` chooses `session/resume` when advertised in `initialize.agentCapabilities.sessionCapabilities.resume`
+   * and `load` is not advertised.
+   */
+  resumeMethod?: "session/load" | "session/resume" | "auto";
+  /**
+   * When true, omit Grok's `_meta["x.ai/requestedBackendTools"]` hint from `initialize`
+   * and `session/new|resume`.
+   */
+  disableBackendToolsHint?: boolean;
+  /**
+   * Model selection RPC strategy:
+   * - `"set_model"` (default): Grok / AGY `session/set_model`.
+   * - `"config_option"`: standard ACP v1 `session/set_config_option` (`configId: "model"`).
+   */
+  modelConfigStrategy?: "set_model" | "config_option";
+  /**
+   * Optional custom resolver for `modelConfigStrategy: "config_option"` that maps a
+   * configured model string onto an advertised `configOptions` select value.
+   */
+  resolveConfigOptionModel?: (
+    configOptions: readonly unknown[],
+    requestedModel: string,
+  ) => { value: string; canonicalModel: string; available: string[] } | { error: string; available: string[] };
+  /**
+   * When true, issue a bounded best-effort `session/close` before shutting down a cold
+   * or evicted warm ACP child process (standard ACP v1 `sessionCapabilities.close`).
+   */
+  sendSessionCloseOnDiscard?: boolean;
+  /**
+   * Runtime-scoped extra env allowlist keys (e.g. DSH_* / LLM provider keys) passed
+   * strictly for this runtime without widening Grok/AGY's shared allowlist.
+   */
+  extraAllowedEnvKeys?: ReadonlySet<string>;
   timeoutMs?: number;
   /**
    * #261 P1 redirect (2026-06-28) — handshake deadline (initialize +
@@ -291,6 +333,8 @@ export interface GrokAcpTurnResult {
   catalog?: GrokCatalogSnapshot;
   /** #6174 — Extracted per-turn token delta & active context snapshot from `session/prompt` `_meta`. */
   turnUsage?: GrokTurnUsageResult;
+  /** Latest ACP `configOptions` returned by `session/new`, `session/resume`, or `session/set_config_option`. */
+  configOptions?: readonly unknown[];
 }
 
 export type GrokModelSource = "readback" | "set_model" | "argv" | "default";
@@ -299,6 +343,7 @@ interface SessionResponse {
   sessionId?: string;
   session_id?: string;
   models?: { currentModelId?: string; availableModels?: Array<{ modelId?: string }> };
+  configOptions?: readonly unknown[];
 }
 
 interface SetModelResponse {
@@ -320,7 +365,11 @@ export class GrokModelMismatchError extends Error {
     detail?: string,
     readonly runtimeLabel = "grok",
   ) {
-    const cli = runtimeLabel === "antigravity" ? "agy" : "grok";
+    const cli = runtimeLabel === "antigravity"
+      ? "agy"
+      : runtimeLabel === "deepseek-harness"
+        ? "dsh"
+        : "grok";
     // 账号漂移最常见的表现：模型列表突然只剩一小撮（真机：27 → 6），配置的模型
     // 根本不在里面。这时报「模型不存在」会把人带偏，补一句账号排查提示。
     const looksLikeAccountDrift =
@@ -340,6 +389,17 @@ export class GrokModelMismatchError extends Error {
 
 interface InitializeResponse {
   authMethods?: Array<{ id?: string; name?: string }>;
+  agentCapabilities?: {
+    sessionCapabilities?: {
+      resume?: unknown;
+      load?: unknown;
+      close?: unknown;
+    };
+    promptCapabilities?: {
+      image?: boolean;
+    };
+    [key: string]: unknown;
+  };
 }
 
 /**
@@ -484,14 +544,16 @@ async function runGrokAcpTurnCore(
   const rawChildEnv: NodeJS.ProcessEnv = opts.isolatedEnv
     ? { ...(opts.env ?? {}), ...(opts.managedChildEnv ?? {}) }
     : {
-        ...projectAcpInheritedEnv(process.env),
-        ...filterAcpExplicitEnv(opts.env, process.env),
+        ...projectAcpInheritedEnv(process.env, process.platform, opts.extraAllowedEnvKeys),
+        ...filterAcpExplicitEnv(opts.env, process.env, opts.extraAllowedEnvKeys),
         ...(opts.managedChildEnv ?? {}),
       };
   // #6005 — A warm ACP child serves multiple tasks; never bake a per-turn volatile key
   // like `CURRENT_TASK_ID` into the persistent child's environment or context fingerprint.
   const childEnv = warm ? stripVolatileAcpWarmEnv(rawChildEnv) : rawChildEnv;
-  const _hintEnabled = (childEnv.ANET_GROK_BACKEND_TOOLS_HINT ?? "on").toLowerCase() !== "off";
+  const _hintEnabled = opts.disableBackendToolsHint === true
+    ? false
+    : (childEnv.ANET_GROK_BACKEND_TOOLS_HINT ?? "on").toLowerCase() !== "off";
   const resolvedBinary = opts.binary ?? "grok";
   const resolvedArgv = opts.argv ?? grokAgentStdioArgs(opts.model);
   const hotModelSwitch = opts.hotModelSwitch === true;
@@ -562,6 +624,7 @@ async function runGrokAcpTurnCore(
   let lastCatalogSignature = liveCatalog ? JSON.stringify(liveCatalog) : "";
   let lastObservedTotalTokens: number | null = null;
   const appliedConfig: Record<string, string> = warmEntry?.appliedConfig ? { ...warmEntry.appliedConfig } : {};
+  let liveConfigOptions: readonly unknown[] | undefined = warmEntry?.configOptions;
 
   const noteCatalog = (raw: unknown) => {
     const parsed = parseGrokAcpCatalog(raw);
@@ -609,6 +672,9 @@ async function runGrokAcpTurnCore(
       if (p?._meta?.isReplay !== true && p?.update && typeof p.update === "object") {
         const update = p.update as Record<string, unknown>;
         const kind = update.sessionUpdate;
+        if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
+          liveConfigOptions = update.configOptions;
+        }
         // #6007 — 首条非回放实时执行通知（思考/工具/正文）即证明运行时已进入执行，
         // 立刻幂等触发 onConsumed，不再等到整轮 promptRequest 结束（可能长达 10+ 分钟）。
         if (
@@ -685,6 +751,7 @@ async function runGrokAcpTurnCore(
             currentModelId: warmEntry.effectiveModel,
             availableModels: (liveCatalog?.models ?? []).map((modelId) => ({ modelId })),
           },
+          ...(liveConfigOptions ? { configOptions: liveConfigOptions } : {}),
         };
         const switched = await applyConfiguredModel(
           client,
@@ -695,17 +762,23 @@ async function runGrokAcpTurnCore(
           handshakeTimeoutMs,
           { warmHotSwitch: true },
         );
+        if (switched.configOptions) liveConfigOptions = switched.configOptions;
         modelCheck = switched;
         hotSwitchedModel = true;
         warm?.updateEntryState(warmEntry, {
           effectiveModel: switched.effectiveModel,
           modelSource: switched.modelSource,
           catalog: liveCatalog,
+          ...(liveConfigOptions ? { configOptions: liveConfigOptions } : {}),
         });
       }
       if (effectiveConfigOverrides) {
-        await applyConfiguredOptions(client, sessionId, effectiveConfigOverrides, appliedConfig, opts, handshakeTimeoutMs);
-        warm?.updateEntryState(warmEntry, { appliedConfig });
+        const updatedOpts = await applyConfiguredOptions(client, sessionId, effectiveConfigOverrides, appliedConfig, opts, handshakeTimeoutMs);
+        if (updatedOpts) liveConfigOptions = updatedOpts;
+        warm?.updateEntryState(warmEntry, {
+          appliedConfig,
+          ...(liveConfigOptions ? { configOptions: liveConfigOptions } : {}),
+        });
       }
     } else {
       if (warm?.isClosed()) {
@@ -717,6 +790,7 @@ async function runGrokAcpTurnCore(
         env: childEnv,
         ...(opts.isolatedEnv ? { isolatedEnv: true } : {}),
         ...(warm ? { omitEnvKeys: VOLATILE_ACP_WARM_ENV_KEYS } : {}),
+        ...(opts.extraAllowedEnvKeys ? { extraAllowedEnvKeys: opts.extraAllowedEnvKeys } : {}),
         binary: opts.binary,
         model: opts.model,
         argv: opts.argv,
@@ -744,8 +818,11 @@ async function runGrokAcpTurnCore(
       const init = await client.request<InitializeResponse>("initialize", initParams, handshakeTimeoutMs);
       initResponseForHook = init;
       noteCatalog(init);
-      const authMethod = selectAuthMethod(init, childEnv, opts.authMethodPreference, opts.runtimeLabel ?? "grok");
-      await client.request("authenticate", { methodId: authMethod, meta: { headless: true } }, handshakeTimeoutMs);
+      const advertisedAuthMethods = init.authMethods ?? [];
+      if (!(opts.skipAuthenticateIfEmpty === true && advertisedAuthMethods.length === 0)) {
+        const authMethod = selectAuthMethod(init, childEnv, opts.authMethodPreference, opts.runtimeLabel ?? "grok");
+        await client.request("authenticate", { methodId: authMethod, meta: { headless: true } }, handshakeTimeoutMs);
+      }
 
       const mcpServers = opts.mcpServers ?? [];
       // P0-5: Never request backend write/search/web tools on restricted or read-only sessions!
@@ -754,11 +831,22 @@ async function runGrokAcpTurnCore(
       const sessionExtra = sendSessionBackendToolsHint
         ? { _meta: { "x.ai/requestedBackendTools": BACKEND_TOOLS_HINT } }
         : {};
+      const resumeRpcMethod = (() => {
+        if (opts.resumeMethod === "session/resume") return "session/resume";
+        if (opts.resumeMethod === "auto") {
+          const caps = init.agentCapabilities?.sessionCapabilities;
+          if (caps?.resume !== undefined && caps?.load === undefined) return "session/resume";
+        }
+        return "session/load";
+      })();
       opts.onPhase?.("loading_session");
       const session = opts.sessionId
-        ? await client.request<SessionResponse>("session/load", { sessionId: opts.sessionId, cwd: opts.cwd, mcpServers, ...sessionExtra }, handshakeTimeoutMs)
+        ? await client.request<SessionResponse>(resumeRpcMethod, { sessionId: opts.sessionId, cwd: opts.cwd, mcpServers, ...sessionExtra }, handshakeTimeoutMs)
         : await client.request<SessionResponse>("session/new", { cwd: opts.cwd, mcpServers, ...sessionExtra }, handshakeTimeoutMs);
       sessionResponseForHook = session;
+      if (Array.isArray(session?.configOptions)) {
+        liveConfigOptions = session.configOptions;
+      }
       noteCatalog(session);
 
       const resolvedSessionId = extractSessionId(session) ?? opts.sessionId;
@@ -771,8 +859,10 @@ async function runGrokAcpTurnCore(
       // #1958 — pin the session to the configured model and verify the readback.
       opts.onPhase?.("setting_model");
       modelCheck = await applyConfiguredModel(client, sessionId, session, state, opts, handshakeTimeoutMs);
+      if (modelCheck.configOptions) liveConfigOptions = modelCheck.configOptions;
       if (effectiveConfigOverrides) {
-        await applyConfiguredOptions(client, sessionId, effectiveConfigOverrides, appliedConfig, opts, handshakeTimeoutMs);
+        const updatedOpts = await applyConfiguredOptions(client, sessionId, effectiveConfigOverrides, appliedConfig, opts, handshakeTimeoutMs);
+        if (updatedOpts) liveConfigOptions = updatedOpts;
       }
     }
 
@@ -870,11 +960,11 @@ async function runGrokAcpTurnCore(
 
     const stopReason = acpPromptStopReason(promptResponse, state.lastStopReason);
     const activeModelForUsage = modelCheck.effectiveModel ?? state.modelId ?? liveCatalog?.currentModelId ?? null;
-    const contextLimitForUsage = activeModelForUsage
+    const contextLimitForUsage = state.usageSize ?? (activeModelForUsage
       ? (liveCatalog?.contextLimits[activeModelForUsage] ?? null)
-      : null;
+      : null);
     const turnUsage = extractGrokPromptUsage(promptResponse, {
-      fallbackTotalTokens: lastObservedTotalTokens,
+      fallbackTotalTokens: state.usageUsed ?? lastObservedTotalTokens,
       contextLimit: contextLimitForUsage,
       modelId: activeModelForUsage,
     });
@@ -916,6 +1006,7 @@ async function runGrokAcpTurnCore(
           modelSource: modelCheck.modelSource,
           catalog: liveCatalog,
           appliedConfig,
+          ...(liveConfigOptions ? { configOptions: liveConfigOptions } : {}),
         });
         retained = warm.retainExisting(warmEntry, turnGeneration);
       } else {
@@ -927,6 +1018,8 @@ async function runGrokAcpTurnCore(
           modelSource: modelCheck.modelSource,
           catalog: liveCatalog,
           appliedConfig,
+          ...(liveConfigOptions ? { configOptions: liveConfigOptions } : {}),
+          ...(opts.sendSessionCloseOnDiscard ? { closeSessionBeforeExit: true } : {}),
           turnGeneration,
         });
       }
@@ -947,6 +1040,7 @@ async function runGrokAcpTurnCore(
       ...(hotSwitchedModel ? { hotSwitchedModel: true } : {}),
       ...(liveCatalog ? { catalog: liveCatalog } : {}),
       ...(turnUsage.turnDelta || turnUsage.contextSnapshot ? { turnUsage } : {}),
+      ...(liveConfigOptions ? { configOptions: liveConfigOptions } : {}),
     };
   } catch (error) {
     const balanceSignal = classifyGrokBalanceError(error);
@@ -995,7 +1089,10 @@ async function runGrokAcpTurnCore(
       if (warm && warmEntry) {
         await warm.discard(warmEntry);
       } else {
-        await client.close().catch(() => undefined);
+        if (opts.sendSessionCloseOnDiscard && state.sessionId && !clientExited && !userCancelledTurn) {
+          await client.request("session/close", { sessionId: state.sessionId }, 2_000).catch(() => undefined);
+        }
+        await client.close(opts.sendSessionCloseOnDiscard ? 2_000 : 1_000).catch(() => undefined);
       }
     }
   }
@@ -1033,6 +1130,27 @@ function sessionModels(session: unknown): { current?: string; available: string[
  * A grok build without `session/set_model` (-32601) degrades to argv-only and
  * says so; nothing else is retried without the model.
  */
+function extractModelOptionCurrentValue(configOptions: readonly unknown[] | undefined): string | undefined {
+  if (!Array.isArray(configOptions)) return undefined;
+  const opt = configOptions.find((item) => {
+    if (!item || typeof item !== "object") return false;
+    const rec = item as Record<string, unknown>;
+    return rec.id === "model" || rec.category === "model";
+  }) as Record<string, unknown> | undefined;
+  return typeof opt?.currentValue === "string" ? opt.currentValue : undefined;
+}
+
+function formatConfigOptionModelId(rawValue: string | undefined): string | undefined {
+  if (!rawValue) return undefined;
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === "string" && typeof parsed[1] === "string") {
+      return `${parsed[0]}/${parsed[1]}`;
+    }
+  } catch { /* plain opaque model id */ }
+  return rawValue;
+}
+
 async function applyConfiguredModel(
   client: GrokAcpClient,
   sessionId: string,
@@ -1041,7 +1159,73 @@ async function applyConfiguredModel(
   opts: GrokAcpTurnOptions,
   timeoutMs: number,
   extra?: { warmHotSwitch?: boolean },
-): Promise<{ effectiveModel?: string; modelSource: GrokModelSource }> {
+): Promise<{ effectiveModel?: string; modelSource: GrokModelSource; configOptions?: readonly unknown[] }> {
+  // Standard ACP v1 `session/set_config_option` strategy (used by DeepSeek Harness `dsh-acp`).
+  if (opts.modelConfigStrategy === "config_option") {
+    const direct = session && typeof session === "object" ? session as SessionResponse : undefined;
+    const currentOptions = Array.isArray(direct?.configOptions) ? direct.configOptions : [];
+    const currentRaw = extractModelOptionCurrentValue(currentOptions);
+    const requested = opts.model?.trim();
+    if (!requested) {
+      return {
+        effectiveModel: formatConfigOptionModelId(currentRaw),
+        modelSource: "default",
+        configOptions: currentOptions,
+      };
+    }
+    const resolved = opts.resolveConfigOptionModel
+      ? opts.resolveConfigOptionModel(currentOptions, requested)
+      : { value: requested, canonicalModel: requested, available: [] };
+    if ("error" in resolved) {
+      throw new GrokModelMismatchError(
+        requested,
+        formatConfigOptionModelId(currentRaw),
+        resolved.available,
+        resolved.error,
+        opts.runtimeLabel ?? "deepseek-harness",
+      );
+    }
+    if (currentRaw === resolved.value) {
+      return {
+        effectiveModel: resolved.canonicalModel,
+        modelSource: "readback",
+        configOptions: currentOptions,
+      };
+    }
+    let nextOptions: readonly unknown[] | undefined;
+    try {
+      const res = await client.request<{ configOptions?: readonly unknown[] }>(
+        "session/set_config_option",
+        { sessionId, configId: "model", value: resolved.value },
+        timeoutMs,
+      );
+      if (Array.isArray(res?.configOptions)) nextOptions = res.configOptions;
+    } catch (err) {
+      const { message, data } = rpcErrorParts(err);
+      throw new GrokModelMismatchError(
+        requested,
+        formatConfigOptionModelId(currentRaw),
+        resolved.available,
+        `session/set_config_option(model) rejected: ${message}${data !== undefined ? ` ${typeof data === "string" ? data : JSON.stringify(data)}` : ""}`,
+        opts.runtimeLabel ?? "deepseek-harness",
+      );
+    }
+    const readbackRaw = extractModelOptionCurrentValue(nextOptions);
+    if (readbackRaw && readbackRaw !== resolved.value) {
+      throw new GrokModelMismatchError(
+        requested,
+        formatConfigOptionModelId(readbackRaw),
+        resolved.available,
+        "after session/set_config_option(model)",
+        opts.runtimeLabel ?? "deepseek-harness",
+      );
+    }
+    return {
+      effectiveModel: formatConfigOptionModelId(readbackRaw) ?? resolved.canonicalModel,
+      modelSource: readbackRaw ? "readback" : "set_model",
+      ...(nextOptions ? { configOptions: nextOptions } : {}),
+    };
+  }
   // agy 这类没有验证过 set_model 读回的 runtime：不猜、不读回，按 argv 记来源。
   if (opts.enforceModelReadback === false) {
     return { effectiveModel: opts.model, modelSource: opts.model ? "argv" : "default" };
@@ -1118,25 +1302,32 @@ async function applyConfiguredOptions(
   appliedConfig: Record<string, string>,
   opts: GrokAcpTurnOptions,
   timeoutMs: number,
-): Promise<void> {
+): Promise<readonly unknown[] | undefined> {
   const label = opts.runtimeLabel ?? "grok";
+  let latestOptions: readonly unknown[] | undefined;
   for (const [rawId, rawVal] of Object.entries(overrides)) {
     const configId = rawId.trim();
     const value = typeof rawVal === "string" ? rawVal.trim() : "";
     if (!configId || !value) continue;
     if (appliedConfig[configId] === value) continue;
     try {
-      await client.request("session/set_config_option", { sessionId, configId, value }, timeoutMs);
+      const res = await client.request<{ configOptions?: readonly unknown[] }>(
+        "session/set_config_option",
+        { sessionId, configId, value },
+        timeoutMs,
+      );
       appliedConfig[configId] = value;
+      if (Array.isArray(res?.configOptions)) latestOptions = res.configOptions;
     } catch (err) {
       const { code, message } = rpcErrorParts(err);
       if (code === -32601 || /method not found/i.test(message)) {
         opts.onStderr?.(`[${label}] session/set_config_option not supported by this build; skipping ${configId}`);
-        return;
+        return latestOptions;
       }
       opts.onStderr?.(`[${label}] session/set_config_option(${configId}) failed (non-fatal): ${sanitizeWarmFallbackCause(err)}`);
     }
   }
+  return latestOptions;
 }
 
 export function selectAuthMethod(init: InitializeResponse, env: NodeJS.ProcessEnv, preference?: readonly string[], runtimeLabel = "grok"): string {
