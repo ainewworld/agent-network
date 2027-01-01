@@ -11,7 +11,7 @@
 //     `daemon_capabilities.runtime_install_capable === true` up front so legacy
 //     daemons fail fast with structured 409 `daemon_runtime_install_unsupported`
 //     instead of waiting 60s on a blind doorbell.
-//   - Phase 1 strict allowlist: `runtime === "codex"` only.
+//   - Strict allowlist: `INSTALLABLE_RUNTIMES` (`"codex"`, `"dsh"`).
 //   - Double-sanitizes all capability projections and ack payloads, scrubbing tokens,
 //     proxy/registry credentials, host paths, and stack traces before persistence & read.
 
@@ -25,7 +25,7 @@ import { expireRulesFileRequest } from "./rules-file-timeout.js";
 import { sanitizeRuntimeReadiness, type RuntimeReadinessOut } from "./runtime-readiness.js";
 import { canUserManageNode, userManageScope } from "./user-grants.js";
 
-export const INSTALLABLE_RUNTIMES = ["codex"] as const;
+export const INSTALLABLE_RUNTIMES = ["codex", "dsh"] as const;
 export type InstallableRuntime = typeof INSTALLABLE_RUNTIMES[number];
 
 export const RUNTIME_INSTALL_STATES = ["installing", "verifying", "succeeded", "failed"] as const;
@@ -312,6 +312,22 @@ export function sanitizeRuntimeReadinessRefreshResult(
   };
 }
 
+function extractRequestedRuntimeFromContent(
+  rawContent: string | null | undefined,
+  fallback: InstallableRuntime = "codex",
+): InstallableRuntime {
+  if (typeof rawContent !== "string" || !rawContent.trim()) return fallback;
+  try {
+    const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && isInstallableRuntime(parsed.runtime)) {
+      return parsed.runtime;
+    }
+  } catch {
+    // Ignore non-JSON or legacy content and fall back safely.
+  }
+  return fallback;
+}
+
 /** Invoked by `ack_rules_file_request` before writing `node_rules_requests` for any runtime-install op. */
 export function validateRuntimeInstallAckForStorage(
   op: RuntimeInstallOp,
@@ -320,6 +336,7 @@ export function validateRuntimeInstallAckForStorage(
   ackError: string | undefined,
   doorbellRequestId: string,
   existingFileName?: string | null,
+  requestContent?: string | null,
 ): { status: "done" | "failed"; content: string | null; error: string | null; fileName: string | null } {
   if (status !== "done") {
     const cleanErr = sanitizeRuntimeInstallErrorMessage(ackError) ?? "runtime_install_failed";
@@ -342,7 +359,8 @@ export function validateRuntimeInstallAckForStorage(
   const fallbackId = op === "runtime_install_read" && existingFileName
     ? existingFileName
     : doorbellRequestId;
-  const checked = sanitizeRuntimeInstallProgressResult(content, fallbackId, "codex");
+  const expectedRuntime = extractRequestedRuntimeFromContent(requestContent);
+  const checked = sanitizeRuntimeInstallProgressResult(content, fallbackId, expectedRuntime);
   if (!checked.ok) {
     return {
       status: "failed",
@@ -536,7 +554,11 @@ export function enqueueRuntimeInstallPost(
       ok: false,
       httpStatus: 400,
       terminal: true,
-      body: { ok: false, error: "invalid_action", message: "expect { action: 'start', runtime: 'codex' } or { action: 'recheck' }" },
+      body: {
+        ok: false,
+        error: "invalid_action",
+        message: `expect { action: 'start', runtime: '${INSTALLABLE_RUNTIMES.join("' | '")}' } or { action: 'recheck' }`,
+      },
     };
   }
   const body = rawBody as Record<string, unknown>;
@@ -570,7 +592,7 @@ export function enqueueRuntimeInstallPost(
         body: {
           ok: false,
           error: "runtime_not_installable",
-          message: "only runtime 'codex' is supported for one-click install",
+          message: `only whitelisted runtimes (${INSTALLABLE_RUNTIMES.join(", ")}) are supported for one-click install`,
         },
       };
     }
@@ -592,13 +614,14 @@ export function enqueueRuntimeInstallPost(
       };
     }
 
-    const inFlight = db.get<{ request_id: string; created_at: number; pulled_at: number | null }>(
-      `SELECT request_id, created_at, pulled_at FROM node_rules_requests
+    const inFlightRows = db.all<{ request_id: string; content: string | null; created_at: number; pulled_at: number | null }>(
+      `SELECT request_id, content, created_at, pulled_at FROM node_rules_requests
          WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start' AND status IN ('pending', 'in_progress')
-         ORDER BY created_at DESC LIMIT 1`,
+         ORDER BY created_at DESC LIMIT 8`,
       daemon.node.node_id,
       daemon.networkId,
     );
+    const inFlight = inFlightRows.find((r) => extractRequestedRuntimeFromContent(r.content, runtime) === runtime);
     if (inFlight) {
       const age = now - (inFlight.pulled_at ?? inFlight.created_at);
       if (age <= RULES_REQUEST_STALE_MS) {
@@ -744,11 +767,30 @@ interface RawDoorbellRow {
   network_id: string;
   op: string;
   status: string;
+  content: string | null;
   file_name: string | null;
   result_content: string | null;
   error: string | null;
   created_at: number;
   pulled_at: number | null;
+}
+
+function resolveDoorbellExpectedRuntime(row: RawDoorbellRow, installRequestId: string): InstallableRuntime {
+  if (row.op === "runtime_install_start") {
+    return extractRequestedRuntimeFromContent(row.content);
+  }
+  const direct = extractRequestedRuntimeFromContent(row.content, "" as InstallableRuntime);
+  if (isInstallableRuntime(direct)) return direct;
+  const parent = db.get<{ content: string | null }>(
+    `SELECT content FROM node_rules_requests
+       WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start'
+         AND (request_id = ?3 OR file_name = ?3)
+       ORDER BY created_at DESC LIMIT 1`,
+    row.node_id,
+    row.network_id,
+    installRequestId,
+  );
+  return extractRequestedRuntimeFromContent(parent?.content);
 }
 
 function formatDoorbellRowOutcome(
@@ -857,6 +899,7 @@ function formatDoorbellRowOutcome(
 
   // runtime_install_start | runtime_install_read
   const op = row.op as "runtime_install_start" | "runtime_install_read";
+  const expectedRuntime = resolveDoorbellExpectedRuntime(row, installRequestId);
   if (isRulesFileNonTerminalStatus(status)) {
     return {
       ok: true,
@@ -870,7 +913,7 @@ function formatDoorbellRowOutcome(
         ok: true,
         pending: true,
         request_id: installRequestId,
-        runtime: "codex",
+        runtime: expectedRuntime,
         state: "installing",
         stage: op === "runtime_install_read" ? "checking" : "queued",
         version: null,
@@ -899,7 +942,7 @@ function formatDoorbellRowOutcome(
       body: {
         ok: false,
         request_id: installRequestId,
-        runtime: "codex",
+        runtime: expectedRuntime,
         state: "failed",
         stage: "failed",
         version: null,
@@ -924,7 +967,7 @@ function formatDoorbellRowOutcome(
       body: {
         ok: true,
         request_id: installRequestId,
-        runtime: "codex",
+        runtime: expectedRuntime,
         state: "installing",
         stage: "purged",
         version: null,
@@ -937,7 +980,7 @@ function formatDoorbellRowOutcome(
     };
   }
 
-  const sanitized = sanitizeRuntimeInstallProgressResult(row.result_content, installRequestId, "codex");
+  const sanitized = sanitizeRuntimeInstallProgressResult(row.result_content, installRequestId, expectedRuntime);
   if (!sanitized.ok) {
     return {
       ok: true,
@@ -950,7 +993,7 @@ function formatDoorbellRowOutcome(
       body: {
         ok: false,
         request_id: installRequestId,
-        runtime: "codex",
+        runtime: expectedRuntime,
         state: "failed",
         stage: "failed",
         version: null,
@@ -992,7 +1035,7 @@ export function readRuntimeInstallDoorbell(
   if (!auth.ok) return { ok: false, httpStatus: auth.httpStatus, terminal: true, body: auth.body };
 
   const row = db.get<RawDoorbellRow>(
-    `SELECT request_id, node_id, network_id, op, status, file_name, result_content, error, created_at, pulled_at
+    `SELECT request_id, node_id, network_id, op, status, content, file_name, result_content, error, created_at, pulled_at
        FROM node_rules_requests WHERE request_id = ?1`,
     doorbellRequestId,
   );
@@ -1053,7 +1096,7 @@ export function prepareRuntimeInstallPoll(
 
   // Lookup by primary key first, then fallback to canonical install ID recorded in `file_name` on start ack.
   let ownerRow = db.get<RawDoorbellRow>(
-    `SELECT request_id, node_id, network_id, op, status, file_name, result_content, error, created_at, pulled_at
+    `SELECT request_id, node_id, network_id, op, status, content, file_name, result_content, error, created_at, pulled_at
        FROM node_rules_requests WHERE request_id = ?1`,
     requestId,
   );
@@ -1069,7 +1112,7 @@ export function prepareRuntimeInstallPoll(
   }
   if (!ownerRow) {
     ownerRow = db.get<RawDoorbellRow>(
-      `SELECT request_id, node_id, network_id, op, status, file_name, result_content, error, created_at, pulled_at
+      `SELECT request_id, node_id, network_id, op, status, content, file_name, result_content, error, created_at, pulled_at
          FROM node_rules_requests
          WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start' AND file_name = ?3
          ORDER BY created_at DESC LIMIT 1`,

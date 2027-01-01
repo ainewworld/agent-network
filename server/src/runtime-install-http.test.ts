@@ -212,19 +212,20 @@ describe("#6197 runtime-install sanitizer & validator unit tests", () => {
 
     expect(sanitizeInstallableRuntimes("codex")).toBeUndefined();
     expect(sanitizeInstallableRuntimes(["grok"])).toEqual([]);
+    expect(sanitizeInstallableRuntimes(["codex", "dsh", "dsh", "grok"])).toEqual(["codex", "dsh"]);
 
     const snap: Record<string, unknown> = {
       role: "host_supervisor",
       daemon_capabilities: {
         can_create_nodes: true,
         runtime_install_capable: "yes",
-        installable_runtimes: ["codex", "rm -rf /"],
+        installable_runtimes: ["codex", "dsh", "rm -rf /"],
       },
     };
     sanitizeRuntimeInstallSnapshotInPlace(snap);
     expect(snap.daemon_capabilities).toEqual({
       can_create_nodes: true,
-      installable_runtimes: ["codex"],
+      installable_runtimes: ["codex", "dsh"],
     });
   });
 
@@ -273,6 +274,7 @@ describe("#6197 runtime-install sanitizer & validator unit tests", () => {
       expect("env" in ok.payload).toBe(false);
     }
 
+    expect(sanitizeRuntimeInstallProgressResult(JSON.stringify({ runtime: "dsh", state: "verifying", stage: "verify_version" }), "ri_dsh_1", "dsh").ok).toBe(true);
     expect(sanitizeRuntimeInstallProgressResult(JSON.stringify({ runtime: "claude", state: "installing" }), "ri_1").ok).toBe(false);
     expect(sanitizeRuntimeInstallProgressResult(JSON.stringify({ runtime: "codex", state: "weird" }), "ri_1").ok).toBe(false);
     expect(sanitizeRuntimeInstallProgressResult("not-json", "ri_1").ok).toBe(false);
@@ -851,13 +853,98 @@ describe("#6197 HTTP control plane RBAC, fail-fast gates, doorbell E2E & desensi
     expect(stored?.result_content).not.toContain("Socket.onError");
   });
 
+  test("#81 end-to-end dsh runtime install start -> poll (succeeded) -> recheck over HTTP control plane", async () => {
+    seedNode({
+      nodeId: DAEMON_CAPABLE_ID,
+      alias: DAEMON_CAPABLE_ALIAS,
+      networkId: netA,
+      ownerUserId: memberAId,
+      snapshot: {
+        role: "host_supervisor",
+        daemon_capabilities: {
+          can_create_nodes: true,
+          runtime_install_capable: true,
+          installable_runtimes: ["codex", "dsh"],
+        },
+      },
+    });
+
+    const startP = restFetch(ownerAToken, `/api/nodes/${DAEMON_CAPABLE_ID}/runtime-install?wait_ms=5000`, {
+      method: "POST",
+      body: JSON.stringify({ action: "start", runtime: "dsh" }),
+    });
+
+    let pulledStart: any = null;
+    for (let i = 0; i < 40; i++) {
+      pulledStart = await mcpCall(daemonCapableToken, "get_rules_file_request", { alias: DAEMON_CAPABLE_ALIAS });
+      if (pulledStart.body?.request?.op === "runtime_install_start") break;
+      await Bun.sleep(20);
+    }
+    expect(pulledStart?.body?.request?.op).toBe("runtime_install_start");
+    expect(JSON.parse(pulledStart.body.request.content)).toEqual({ runtime: "dsh" });
+
+    const startId = pulledStart.body.request.request_id;
+    await mcpCall(daemonCapableToken, "ack_rules_file_request", {
+      request_id: startId,
+      status: "done",
+      file_name: "runtime-install",
+      exists: true,
+      content: JSON.stringify({
+        ok: true,
+        request_id: startId,
+        runtime: "dsh",
+        state: "installing",
+        stage: "npm_install",
+      }),
+    });
+
+    const startRes = await startP;
+    expect(startRes.status).toBe(200);
+    expect(startRes.body.ok).toBe(true);
+    expect(startRes.body.runtime).toBe("dsh");
+    expect(startRes.body.state).toBe("installing");
+
+    const pollP = restFetch(ownerAToken, `/api/nodes/${DAEMON_CAPABLE_ID}/runtime-install/${startId}?wait_ms=5000`);
+    let pulledRead: any = null;
+    for (let i = 0; i < 40; i++) {
+      pulledRead = await mcpCall(daemonCapableToken, "get_rules_file_request", { alias: DAEMON_CAPABLE_ALIAS });
+      if (pulledRead.body?.request?.op === "runtime_install_read") break;
+      await Bun.sleep(20);
+    }
+    expect(pulledRead?.body?.request?.op).toBe("runtime_install_read");
+    expect(JSON.parse(pulledRead.body.request.content)).toEqual({ request_id: startId });
+
+    await mcpCall(daemonCapableToken, "ack_rules_file_request", {
+      request_id: pulledRead.body.request.request_id,
+      status: "done",
+      file_name: "runtime-install",
+      exists: true,
+      content: JSON.stringify({
+        ok: true,
+        request_id: startId,
+        runtime: "dsh",
+        state: "succeeded",
+        stage: "done",
+        version: "0.4.0-rc.2",
+      }),
+    });
+
+    const pollRes = await pollP;
+    expect(pollRes.status).toBe(200);
+    expect(pollRes.body.ok).toBe(true);
+    expect(pollRes.body.runtime).toBe("dsh");
+    expect(pollRes.body.state).toBe("succeeded");
+    expect(pollRes.body.version).toBe("0.4.0-rc.2");
+  });
+
   test("runtime-install SQL queries translate cleanly to PostgreSQL", () => {
     const queries = [
       `SELECT node_id, alias, network_id, department_id, lifecycle_state, config_snapshot FROM nodes WHERE node_id = ?1`,
       `SELECT last_seen_at FROM sessions WHERE network_id = ?1 AND (node_id = ?2 OR (node_id IS NULL AND alias = ?3)) ORDER BY updated_at DESC LIMIT 1`,
-      `SELECT request_id, created_at, pulled_at FROM node_rules_requests WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start' AND status IN ('pending', 'in_progress') ORDER BY created_at DESC LIMIT 1`,
+      `SELECT request_id, content, created_at, pulled_at FROM node_rules_requests WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start' AND status IN ('pending', 'in_progress') ORDER BY created_at DESC LIMIT 8`,
       `INSERT INTO node_rules_requests (request_id, node_id, network_id, op, content, file_name, status, created_at, created_by_token) VALUES (?1, ?2, ?3, 'runtime_install_start', ?4, ?5, 'pending', ?6, ?7)`,
-      `SELECT request_id, node_id, network_id, op, status, file_name, result_content, error, created_at, pulled_at FROM node_rules_requests WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start' AND file_name = ?3 ORDER BY created_at DESC LIMIT 1`,
+      `SELECT request_id, node_id, network_id, op, status, content, file_name, result_content, error, created_at, pulled_at FROM node_rules_requests WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start' AND file_name = ?3 ORDER BY created_at DESC LIMIT 1`,
+      `SELECT content FROM node_rules_requests WHERE node_id = ?1 AND network_id = ?2 AND op = 'runtime_install_start' AND (request_id = ?3 OR file_name = ?3) ORDER BY created_at DESC LIMIT 1`,
     ];
     for (const q of queries) {
       const pg = sqliteToPostgres(q);

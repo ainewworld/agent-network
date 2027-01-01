@@ -221,8 +221,10 @@ export function windowsCreateNodeRefusalError(
         : "runtime_unsupported_on_windows: OpenCode V1 is unsupported on native Windows; use an already-running shared OpenCode V2 Server recorded in %USERPROFILE%\\.anet\\opencode-shared-server.json via CLI (with explicit opencodeUnsafeTools=true), choose claude-agent-sdk locally, or use WSL / a Linux or macOS host";
     case "antigravity-acp":
       return "runtime_unsupported_on_windows: antigravity-acp on native Windows requires ANET_ALLOW_ACP_WINDOWS=1 on the daemon; otherwise choose claude-agent-sdk locally or use WSL / a Linux or macOS host";
+    case "deepseek-harness-acp":
+      return "runtime_unsupported_on_windows: deepseek-harness-acp on native Windows requires ANET_ALLOW_ACP_WINDOWS=1 on the daemon; otherwise choose claude-agent-sdk locally or use WSL / a Linux or macOS host";
     default:
-      return "runtime_unsupported_on_windows: choose claude-agent-sdk; terminal/co-presence runtimes require WSL or a Linux/macOS host (Codex co-presence and shared OpenCode V2 Server have separate Windows CLI paths); ACP stdio runtimes (antigravity-acp) require ANET_ALLOW_ACP_WINDOWS=1 on the daemon";
+      return "runtime_unsupported_on_windows: choose claude-agent-sdk; terminal/co-presence runtimes require WSL or a Linux/macOS host (Codex co-presence and shared OpenCode V2 Server have separate Windows CLI paths); ACP stdio runtimes (antigravity-acp, deepseek-harness-acp) require ANET_ALLOW_ACP_WINDOWS=1 on the daemon";
   }
 }
 
@@ -240,6 +242,9 @@ export function windowsRuntimeInstallSupported(
   if (installableRuntime === "codex") {
     return windowsRuntimeSupported("codex-app-server", platform, env)
       || windowsRuntimeSupported("codex-sdk", platform, env);
+  }
+  if (installableRuntime === "dsh") {
+    return windowsRuntimeSupported("deepseek-harness-acp", platform, env);
   }
   return windowsRuntimeSupported(installableRuntime, platform, env);
 }

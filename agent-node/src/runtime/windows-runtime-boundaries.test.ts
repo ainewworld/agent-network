@@ -72,7 +72,7 @@ function winReadinessDeps(over: Partial<ReadinessDeps> & {
 describe("#6238 Windows runtime boundaries & strict allowlist preservation", () => {
   test("preserves strict Windows allowlist without loosening whitelist", () => {
     expect(WINDOWS_DEFAULT_RUNTIMES).toEqual(["claude-agent-sdk"]);
-    expect(WINDOWS_ACP_OPT_IN_RUNTIMES).toEqual(["antigravity-acp"]);
+    expect(WINDOWS_ACP_OPT_IN_RUNTIMES).toEqual(["antigravity-acp", "deepseek-harness-acp"]);
 
     const off = {} as NodeJS.ProcessEnv;
     const on = { ANET_ALLOW_ACP_WINDOWS: "1" } as NodeJS.ProcessEnv;
@@ -156,6 +156,7 @@ describe("#6238 Windows runtime boundaries & strict allowlist preservation", () 
       "grok-build-acp",
       "grok-build-cli",
       "antigravity-acp",
+      "deepseek-harness-acp",
     ]);
     // Never leaks host-specific paths or POSIX /usr/local/bin in any boundary text
     const serialized = JSON.stringify(summary);
@@ -321,19 +322,31 @@ describe("#6238 handleCreateNodeDoorbell & daemon_capabilities on simulated win3
     expect(windowsCreateNodeRefusalError({ runtime: "antigravity-acp" }, "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBeNull();
   });
 
-  test("attachRuntimeInstallCapability suppresses codex installer advertisement on win32 while preserving Linux/macOS", () => {
+  test("attachRuntimeInstallCapability suppresses unsupported installers on win32 while preserving Linux/macOS and opt-in dsh", () => {
     expect(windowsRuntimeInstallSupported("codex", "linux", {})).toBe(true);
     expect(windowsRuntimeInstallSupported("codex", "darwin", {})).toBe(true);
     expect(windowsRuntimeInstallSupported("codex", "win32", {})).toBe(false);
+    expect(windowsRuntimeInstallSupported("dsh", "linux", {})).toBe(true);
+    expect(windowsRuntimeInstallSupported("dsh", "darwin", {})).toBe(true);
+    expect(windowsRuntimeInstallSupported("dsh", "win32", {})).toBe(false);
+    expect(windowsRuntimeInstallSupported("dsh", "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBe(true);
+    expect(windowsCreateNodeRefusalError({ runtime: "deepseek-harness-acp" }, "win32", {})).toContain("ANET_ALLOW_ACP_WINDOWS=1");
 
     const base = buildConfigSnapshot({ role: "host_supervisor", runtimes_supported: ["claude-agent-sdk"] }, true, 1);
     const winSnap = attachRuntimeInstallCapability(base, INSTALLABLE_RUNTIMES, { platform: "win32", env: {} });
     expect(winSnap.daemon_capabilities?.runtime_install_capable).toBeUndefined();
     expect(winSnap.daemon_capabilities?.installable_runtimes).toBeUndefined();
 
+    const winOptInSnap = attachRuntimeInstallCapability(base, INSTALLABLE_RUNTIMES, {
+      platform: "win32",
+      env: { ANET_ALLOW_ACP_WINDOWS: "1" },
+    });
+    expect(winOptInSnap.daemon_capabilities?.runtime_install_capable).toBe(true);
+    expect(winOptInSnap.daemon_capabilities?.installable_runtimes).toEqual(["dsh"]);
+
     const linuxSnap = attachRuntimeInstallCapability(base, INSTALLABLE_RUNTIMES, { platform: "linux", env: {} });
     expect(linuxSnap.daemon_capabilities?.runtime_install_capable).toBe(true);
-    expect(linuxSnap.daemon_capabilities?.installable_runtimes).toEqual(["codex"]);
+    expect(linuxSnap.daemon_capabilities?.installable_runtimes).toEqual(["codex", "dsh"]);
   });
 
   test("attachWindowsRuntimeBoundaries populates structured boundaries ONLY for win32 host_supervisor", () => {

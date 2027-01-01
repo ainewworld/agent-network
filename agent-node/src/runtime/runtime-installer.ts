@@ -1,19 +1,19 @@
 // #6197 PR 1 — Host-supervisor whitelisted isolated runtime CLI installer.
 //
 // Security & reliability invariants:
-//   - Strict Phase 1 whitelist: ONLY `runtime === "codex"` -> fixed npm package `@openai/codex`.
+//   - Strict whitelist: ONLY `INSTALLABLE_RUNTIMES` (`"codex"` -> `@openai/codex`, `"dsh"` -> `@deepseek-ai/dsh`).
 //     Never accepts arbitrary package names, version specs, registries, or shell arguments.
 //   - Zero shell interpolation: ALWAYS executes with `shell: false` and a fixed argv array:
-//     `execFile("npm", ["install", "--no-audit", "--no-fund", "--prefix", stageDir, "@openai/codex"], { shell: false })`
+//     `execFile("npm", ["install", "--no-audit", "--no-fund", "--prefix", stageDir, spec.pkg], { shell: false })`
 //     (on Windows, resolves `npm-cli.js` beside `process.execPath` so `shell: false` holds on every OS).
 //   - Allowlist-only installer env: inherits daemon proxy vars (`HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`
 //     etc.), `PATH` (+ `dirname(process.execPath)`), and `HOME` / npm CA/registry vars, while
 //     explicitly excluding CommHub tokens and AI/GitHub provider secrets.
-//   - Isolated directory + atomic staging swap: installs into `<daemonHome>/.anet-tools/.codex-cli.staging-<id>`,
-//     verifies `<stageDir>/node_modules/.bin/codex --version`, then atomically swaps into
-//     `<daemonHome>/.anet-tools/codex-cli` (rolling back to `.prev` if swap fails, leaving any
+//   - Isolated directory + atomic staging swap: installs into `<daemonHome>/.anet-tools/.<toolDir>.staging-<id>`,
+//     verifies `<stagedBin> --version`, then atomically swaps into
+//     `<daemonHome>/.anet-tools/<toolDir>` (rolling back to `.prev` if swap fails, leaving any
 //     existing working installation untouched on error).
-//   - Single-flight lock per runtime: duplicate `start("codex")` calls reuse the active `request_id`
+//   - Single-flight lock per runtime: duplicate `start(runtime)` calls reuse the active `request_id`
 //     and return live state/stage without launching a second install.
 //   - Strictly redacted errors & outputs: never leaks tokens, proxy credentials, or host paths.
 
@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, posix, win32 } from "node:path";
 import { renameOverExistingSync } from "../shared/windows-rename-retry.js";
 
-export const INSTALLABLE_RUNTIMES = ["codex"] as const;
+export const INSTALLABLE_RUNTIMES = ["codex", "dsh"] as const;
 export type InstallableRuntime = (typeof INSTALLABLE_RUNTIMES)[number];
 
 export const MANAGED_TOOLS_DIRNAME = ".anet-tools";
@@ -37,6 +37,8 @@ interface RuntimePackageSpec {
   readonly pkg: string;
   readonly toolDirName: string;
   readonly binName: string;
+  /** Optional relative JS entry inside `stageDir` so Windows verification stays zero-shell (`shell: false`). */
+  readonly jsEntryRelPath?: string;
 }
 
 const RUNTIME_PACKAGES: Readonly<Record<InstallableRuntime, RuntimePackageSpec>> = Object.freeze({
@@ -44,6 +46,12 @@ const RUNTIME_PACKAGES: Readonly<Record<InstallableRuntime, RuntimePackageSpec>>
     pkg: "@openai/codex",
     toolDirName: "codex-cli",
     binName: "codex",
+  }),
+  dsh: Object.freeze({
+    pkg: "@deepseek-ai/dsh",
+    toolDirName: "dsh-cli",
+    binName: "dsh",
+    jsEntryRelPath: "node_modules/@deepseek-ai/dsh/lib/bin.js",
   }),
 });
 
@@ -414,26 +422,67 @@ function resolveStagedBinary(stageDir: string, binName: string, platform: NodeJS
   return null;
 }
 
+export interface VerifyExecCommand {
+  command: string;
+  args: string[];
+  shell: boolean;
+}
+
+/**
+ * Resolve how to execute `<stagedBin> --version` safely across POSIX and Windows.
+ * When a staged npm package exposes a known JS entrypoint (e.g. `@deepseek-ai/dsh/lib/bin.js`),
+ * Windows invokes `node.exe <jsEntry> --version` with `shell: false` instead of spawning `.cmd`.
+ */
+export function resolveStagedVerifyCommand(
+  binPath: string,
+  stageDir: string,
+  runtime: InstallableRuntime,
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath,
+  exists: (p: string) => boolean = (p) => {
+    try {
+      return statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  },
+): VerifyExecCommand {
+  const spec = RUNTIME_PACKAGES[runtime];
+  if (platform === "win32" && /\.(cmd|bat)$/i.test(binPath) && spec.jsEntryRelPath) {
+    const jsEntry = win32.join(stageDir, ...spec.jsEntryRelPath.split("/"));
+    if (exists(jsEntry)) {
+      return { command: execPath, args: [jsEntry, "--version"], shell: false };
+    }
+  }
+  return {
+    command: binPath,
+    args: ["--version"],
+    shell: platform === "win32" && /\.(cmd|bat)$/i.test(binPath),
+  };
+}
+
 function defaultRunVerifyVersion(
   binPath: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
   platform: NodeJS.Platform,
+  stageDir: string,
+  runtime: InstallableRuntime,
+  execPath: string,
 ): Promise<VerifyCliOutcome> {
   return new Promise((resolve) => {
-    // Only Windows .cmd/.bat wrappers require shell execution; POSIX always stays shell: false.
-    const shell = platform === "win32" && /\.(cmd|bat)$/i.test(binPath);
+    const resolved = resolveStagedVerifyCommand(binPath, stageDir, runtime, platform, execPath);
     try {
       execFile(
-        binPath,
-        ["--version"],
+        resolved.command,
+        resolved.args,
         {
           env,
           timeout: timeoutMs,
           killSignal: "SIGKILL",
           windowsHide: true,
           maxBuffer: 64 * 1024,
-          shell,
+          shell: resolved.shell,
         },
         (err: any, stdout, stderr) => {
           if (err) {
@@ -579,7 +628,7 @@ export function createRuntimeInstaller(opts: RuntimeInstallerOptions): RuntimeIn
         return;
       }
 
-      // Stage 2: Verify staged binary (`codex --version`) BEFORE touching any live directory.
+      // Stage 2: Verify staged binary (`<binName> --version`) BEFORE touching any live directory.
       job.state = "verifying";
       job.stage = "verify_version";
       const stagedBin = resolveStagedBinary(stageDir, spec.binName, platform);
@@ -592,7 +641,7 @@ export function createRuntimeInstaller(opts: RuntimeInstallerOptions): RuntimeIn
 
       const verifyRes = opts.runVerifyVersion
         ? await opts.runVerifyVersion(stagedBin, installerEnv, verifyTimeoutMs)
-        : await defaultRunVerifyVersion(stagedBin, installerEnv, verifyTimeoutMs, platform);
+        : await defaultRunVerifyVersion(stagedBin, installerEnv, verifyTimeoutMs, platform, stageDir, job.runtime, execPath);
 
       if (closed) {
         cleanupStage();

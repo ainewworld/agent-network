@@ -13,6 +13,7 @@ import {
   isInstallableRuntime,
   managedRuntimeToolBinDir,
   managedRuntimeToolRoot,
+  resolveStagedVerifyCommand,
   sanitizeInstallerText,
   type NpmExecInvocation,
   type NpmExecOutcome,
@@ -29,14 +30,18 @@ import {
 } from "./runtime-readiness.js";
 import { processRulesFileRequests, type RulesFileRequest } from "./rules-file.js";
 
-function writeFakeCodexBin(stageDir: string, versionOutput: string, exitCode = 0): string {
+function writeFakeCliBin(stageDir: string, binName: string, versionOutput: string, exitCode = 0): string {
   const binDir = join(stageDir, "node_modules", ".bin");
   mkdirSync(binDir, { recursive: true });
-  const binPath = join(binDir, "codex");
+  const binPath = join(binDir, binName);
   const script = `#!/bin/sh\necho ${JSON.stringify(versionOutput)}\nexit ${exitCode}\n`;
   writeFileSync(binPath, script, { mode: 0o755 });
   chmodSync(binPath, 0o755);
   return binPath;
+}
+
+function writeFakeCodexBin(stageDir: string, versionOutput: string, exitCode = 0): string {
+  return writeFakeCliBin(stageDir, "codex", versionOutput, exitCode);
 }
 
 async function waitForJobState(
@@ -54,10 +59,11 @@ async function waitForJobState(
 }
 
 describe("#6197 runtime-installer: whitelist, zero-shell argv, env allowlist, redaction", () => {
-  test("strictly whitelists only 'codex' and rejects all other runtimes or shell injection attempts", () => {
-    expect(INSTALLABLE_RUNTIMES).toEqual(["codex"]);
+  test("strictly whitelists only 'codex' and 'dsh' and rejects all other runtimes or shell injection attempts", () => {
+    expect(INSTALLABLE_RUNTIMES).toEqual(["codex", "dsh"]);
     expect(isInstallableRuntime("codex")).toBe(true);
-    for (const bad of ["claude", "grok", "opencode-cli", "codex; rm -rf /", "@openai/codex", "", null, undefined, 42, ["codex"]]) {
+    expect(isInstallableRuntime("dsh")).toBe(true);
+    for (const bad of ["claude", "grok", "opencode-cli", "codex; rm -rf /", "@openai/codex", "@deepseek-ai/dsh", "", null, undefined, 42, ["codex"]]) {
       expect(isInstallableRuntime(bad)).toBe(false);
     }
 
@@ -630,10 +636,10 @@ describe("#6197 doorbell ops (runtime_install_start / read / runtime_readiness_r
     expect(attachRuntimeInstallCapability(memberSnap, undefined)).toBe(memberSnap);
     expect(memberSnap.daemon_capabilities).toBeUndefined();
 
-    const daemonSnap = buildConfigSnapshot({ role: "host_supervisor", runtimes_supported: ["codex-app-server"] }, false, 1);
-    const withCap = attachRuntimeInstallCapability(daemonSnap, INSTALLABLE_RUNTIMES);
+    const daemonSnap = buildConfigSnapshot({ role: "host_supervisor", runtimes_supported: ["codex-app-server", "deepseek-harness-acp"] }, false, 1);
+    const withCap = attachRuntimeInstallCapability(daemonSnap, INSTALLABLE_RUNTIMES, { platform: "linux", env: {} });
     expect(withCap.daemon_capabilities?.runtime_install_capable).toBe(true);
-    expect(withCap.daemon_capabilities?.installable_runtimes).toEqual(["codex"]);
+    expect(withCap.daemon_capabilities?.installable_runtimes).toEqual(["codex", "dsh"]);
 
     const cli = readFileSync(new URL("../cli.ts", import.meta.url), "utf8");
     expect(cli).toContain("let runtimeInstaller: RuntimeInstaller | null = null;");
@@ -643,5 +649,114 @@ describe("#6197 doorbell ops (runtime_install_start / read / runtime_readiness_r
     expect(cli).toContain("runtimeInstaller?.close();");
     // Ensure declaration precedes rulesFileDeps() usage (zero TDZ)
     expect(cli.indexOf("let runtimeInstaller:")).toBeLessThan(cli.indexOf("function rulesFileDeps()"));
+  });
+});
+
+describe("#81 dsh (@deepseek-ai/dsh) isolated installer, readiness discovery & zero-shell Windows verify", () => {
+  test("installs @deepseek-ai/dsh into ~/.anet-tools/dsh-cli, verifies dsh --version, auto-discovers PATH & updates deepseek-harness-acp readiness", async () => {
+    const home = mkdtempSync(join(tmpdir(), "anet-rinst-dsh-"));
+    try {
+      mkdirSync(join(home, ".dsh"), { recursive: true });
+      writeFileSync(join(home, ".dsh", ".credentials.yaml"), "version: 1\nrefs:\n  DEEPSEEK_API_KEY: test-key\n");
+
+      // Before install: deepseek-harness-acp reports missing_cli on isolated PATH
+      const beforeDeps = {
+        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: "linux" }),
+        httpHead: async () => "reachable" as const,
+        codexSharedCount: () => 0,
+      };
+      const beforeReady = await probeRuntimeReadiness(["deepseek-harness-acp"], beforeDeps);
+      expect(beforeReady["deepseek-harness-acp"].state).toBe("missing_cli");
+
+      const seenInvocations: NpmExecInvocation[] = [];
+      const hookEvents: Array<{ runtime: string; version: string; binDir: string }> = [];
+      const installer = createRuntimeInstaller({
+        home,
+        platform: "linux",
+        daemonEnv: { HOME: home, PATH: process.env.PATH, DEEPSEEK_API_KEY: "sk-never-pass-to-npm" },
+        runNpmInstall: async (inv) => {
+          seenInvocations.push(inv);
+          const stageDir = inv.args[inv.args.indexOf("--prefix") + 1];
+          writeFakeCliBin(stageDir, "dsh", "dsh 0.4.0-rc.2");
+          return { ok: true };
+        },
+        onInstallSuccess: (info) => {
+          hookEvents.push(info);
+        },
+      });
+
+      const started = installer.start("dsh", "ri_dsh_1");
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      expect(started.runtime).toBe("dsh");
+      expect(started.request_id).toBe("ri_dsh_1");
+
+      const done = await waitForJobState(() => installer.read("ri_dsh_1"), ["succeeded", "failed"]);
+      expect(done.ok).toBe(true);
+      if (!done.ok) return;
+      expect(done.state).toBe("succeeded");
+      expect(done.stage).toBe("done");
+      expect(done.version).toBe("0.4.0-rc.2");
+
+      // Zero-shell npm argv + secret stripped from installer env
+      expect(seenInvocations).toHaveLength(1);
+      expect(seenInvocations[0].command).toBe("npm");
+      expect(seenInvocations[0].args[seenInvocations[0].args.length - 1]).toBe("@deepseek-ai/dsh");
+      expect(seenInvocations[0].env.DEEPSEEK_API_KEY).toBeUndefined();
+
+      const expectedBinDir = managedRuntimeToolBinDir(home, "dsh", "linux");
+      expect(hookEvents).toEqual([{ runtime: "dsh", version: "0.4.0-rc.2", binDir: expectedBinDir }]);
+      expect(existingManagedRuntimeToolBinDirs(home, "linux")).toEqual([expectedBinDir]);
+      expect(minimalEnv({}, "linux", { HOME: home }).PATH?.split(":")).toContain(expectedBinDir);
+
+      // Post-install readiness automatically discovers ~/.anet-tools/dsh-cli/node_modules/.bin/dsh
+      const afterDeps = {
+        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: "linux" }),
+        httpHead: async () => "reachable" as const,
+        codexSharedCount: () => 0,
+      };
+      const afterReady = await probeRuntimeReadiness(["deepseek-harness-acp"], afterDeps);
+      expect(afterReady["deepseek-harness-acp"].state).toBe("ready");
+      expect(afterReady["deepseek-harness-acp"].ok).toBe(true);
+      expect(afterReady["deepseek-harness-acp"].version).toBe("0.4.0-rc.2");
+
+      installer.close();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveStagedVerifyCommand uses node.exe + @deepseek-ai/dsh/lib/bin.js with shell: false on Windows", () => {
+    const stageDir = "C:\\Users\\dev\\.anet-tools\\.dsh-cli.staging-1";
+    const cmdBin = `${stageDir}\\node_modules\\.bin\\dsh.cmd`;
+    const expectedJs = `${stageDir}\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js`;
+
+    const withJs = resolveStagedVerifyCommand(
+      cmdBin,
+      stageDir,
+      "dsh",
+      "win32",
+      "C:\\Program Files\\nodejs\\node.exe",
+      (p) => p === expectedJs,
+    );
+    expect(withJs).toEqual({
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: [expectedJs, "--version"],
+      shell: false,
+    });
+
+    const posixCmd = resolveStagedVerifyCommand(
+      "/home/dev/.anet-tools/.dsh-cli.staging-1/node_modules/.bin/dsh",
+      "/home/dev/.anet-tools/.dsh-cli.staging-1",
+      "dsh",
+      "linux",
+      "/usr/local/bin/node",
+      () => true,
+    );
+    expect(posixCmd).toEqual({
+      command: "/home/dev/.anet-tools/.dsh-cli.staging-1/node_modules/.bin/dsh",
+      args: ["--version"],
+      shell: false,
+    });
   });
 });

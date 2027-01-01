@@ -5455,7 +5455,7 @@ export function registerTools(server: McpServer, clientIP?: string, enforceNetwo
       const node = resolveCallerNode();
       const queueKey: string = node ? node.node_id : `session:${callerAlias}`;
       const req = db.get<any>(
-        "SELECT request_id, node_id, network_id, status, op, file_name FROM node_rules_requests WHERE request_id = ?1",
+        "SELECT request_id, node_id, network_id, status, op, file_name, content FROM node_rules_requests WHERE request_id = ?1",
         requestId,
       );
       // 跨租户闸：只能 ack 自己的请求；别人的当不存在处理。session 键另外核网络。
@@ -5483,7 +5483,7 @@ export function registerTools(server: McpServer, clientIP?: string, enforceNetwo
         finalContent = validated.content;
         finalError = validated.error;
       } else if (isRuntimeInstallOp(req.op)) {
-        const validated = validateRuntimeInstallAckForStorage(req.op, status, content, ackError, requestId, req.file_name);
+        const validated = validateRuntimeInstallAckForStorage(req.op, status, content, ackError, requestId, req.file_name, req.content);
         finalStatus = validated.status;
         finalContent = validated.content;
         finalError = validated.error;
