@@ -19,6 +19,7 @@ const CLAUDE_RUNTIME_ALIASES = new Set(["claude-agent-sdk", "claude", "claude-sd
 const OPENCODE_RUNTIME_ALIASES = new Set(["opencode-v2", "opencode-cli", "opencode"]);
 const CODEX_APP_SERVER_ALIASES = new Set(["codex-app-server", "codex-app-server-sdk", "codex", "codex-cli"]);
 const CODEX_SDK_ALIASES = new Set(["codex-sdk"]);
+const DSH_RUNTIME_ALIASES = new Set(["deepseek-harness-acp", "deepseek-harness", "dsh-acp", "dsh"]);
 
 export const HUB_PROVIDER_PROTOCOLS = [
   "openai-responses",
@@ -44,6 +45,10 @@ export const HUB_PROVIDER_CODEX_PROTOCOLS = new Set<HubProviderProtocol>([
   "openai-responses",
   "openai-chat-completions",
 ]);
+export const HUB_PROVIDER_DSH_PROTOCOLS = new Set<HubProviderProtocol>([
+  "openai-chat-completions",
+  "anthropic-messages",
+]);
 
 export function isHubProviderProtocol(raw: unknown): raw is HubProviderProtocol {
   return typeof raw === "string" && (HUB_PROVIDER_PROTOCOLS as readonly string[]).includes(raw);
@@ -54,9 +59,13 @@ export function isCodexNodeHubProviderRuntime(runtime: unknown): runtime is "cod
 }
 
 export function isHubProviderProtocolSupportedForNodeRuntime(runtime: string, protocol: string): boolean {
-  if (runtime === "claude-agent-sdk") return protocol === "anthropic-messages";
-  if (isCodexNodeHubProviderRuntime(runtime)) {
+  const normalized = normalizeNodeHubProviderRuntime(runtime) ?? runtime;
+  if (normalized === "claude-agent-sdk") return protocol === "anthropic-messages";
+  if (isCodexNodeHubProviderRuntime(normalized)) {
     return isHubProviderProtocol(protocol) && HUB_PROVIDER_CODEX_PROTOCOLS.has(protocol);
+  }
+  if (normalized === "deepseek-harness-acp") {
+    return isHubProviderProtocol(protocol) && HUB_PROVIDER_DSH_PROTOCOLS.has(protocol);
   }
   return true;
 }
@@ -138,6 +147,19 @@ export function resolveHubProviderEndpointForRuntime(
     return null;
   }
 
+  if (normalized === "deepseek-harness-acp") {
+    if (HUB_PROVIDER_DSH_PROTOCOLS.has(provider.protocol) && map[provider.protocol]) {
+      return { protocol: provider.protocol, baseUrl: map[provider.protocol]! };
+    }
+    if (map["openai-chat-completions"]) {
+      return { protocol: "openai-chat-completions", baseUrl: map["openai-chat-completions"] };
+    }
+    if (map["anthropic-messages"]) {
+      return { protocol: "anthropic-messages", baseUrl: map["anthropic-messages"] };
+    }
+    return null;
+  }
+
   const primaryUrl = map[provider.protocol];
   if (primaryUrl) {
     return { protocol: provider.protocol, baseUrl: primaryUrl };
@@ -164,6 +186,7 @@ export function normalizeNodeHubProviderRuntime(raw: unknown): string | null {
   if (OPENCODE_RUNTIME_ALIASES.has(trimmed)) return "opencode-v2";
   if (CODEX_APP_SERVER_ALIASES.has(trimmed)) return "codex-app-server";
   if (CODEX_SDK_ALIASES.has(trimmed)) return "codex-sdk";
+  if (DSH_RUNTIME_ALIASES.has(trimmed)) return "deepseek-harness-acp";
   return trimmed;
 }
 

@@ -82,6 +82,36 @@ describe("formatAcpUserError —— 报错归并纯函数", () => {
   test("未知报错 → 返回 null（不乱编）", () => {
     expect(formatAcpUserError("antigravity", new Error("antigravity ACP error -32602: invalid params"))).toBeNull();
     expect(formatAcpUserError("grok", new Error("something unexpected"))).toBeNull();
+    expect(formatAcpUserError("deepseek-harness", new Error("something unexpected"))).toBeNull();
+  });
+
+  test("DeepSeek Harness Key 无效(401/403)、模型不存在(404)、限流(429) 与网络错误 → 清晰人话不露协议栈", () => {
+    const authErr = formatAcpUserError(
+      "deepseek-harness",
+      new Error("deepseek-harness ACP error -32603: Authentication Fails, Your api key: **** is invalid (status 401)"),
+    );
+    expect(authErr).toContain("DeepSeek Harness");
+    expect(authErr).toContain("API Key");
+    expect(authErr).not.toContain("-32603");
+
+    const modelErr = formatAcpUserError(
+      "deepseek-harness",
+      new Error("HTTP 404: Model Not Exist"),
+    );
+    expect(modelErr).toContain("模型");
+
+    const rateErr = formatAcpUserError(
+      "deepseek-harness",
+      { message: "Too Many Requests", data: { http_status: 429 } },
+    );
+    expect(rateErr).toContain("429");
+
+    const netErr = formatAcpUserError(
+      "deepseek-harness",
+      new Error("TypeError: fetch failed (ECONNREFUSED 127.0.0.1:7890)"),
+    );
+    expect(netErr).toContain("网络或代理");
+    expect(netErr).not.toContain("127.0.0.1");
   });
 
   test("attachAcpUserReplyText 保留原始 err.message 给节点日志，并给用户回复挂 userReplyText", () => {

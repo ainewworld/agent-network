@@ -170,6 +170,14 @@ describe("#6257 Hub Global Provider single-key multi-protocol endpoints", () => 
       protocol: "openai-chat-completions",
       baseUrl: "https://api.deepseek.com/v1",
     });
+    expect(resolveHubProviderEndpointForRuntime(deepseek, "deepseek-harness-acp")).toEqual({
+      protocol: "openai-chat-completions",
+      baseUrl: "https://api.deepseek.com/v1",
+    });
+    expect(resolveHubProviderEndpointForRuntime(deepseek, "dsh")).toEqual({
+      protocol: "openai-chat-completions",
+      baseUrl: "https://api.deepseek.com/v1",
+    });
     expect(resolveHubProviderEndpointForRuntime(deepseek, "codex-tui")).toBeNull();
 
     // MiniMax primary Anthropic + secondary OpenAI
@@ -193,6 +201,16 @@ describe("#6257 Hub Global Provider single-key multi-protocol endpoints", () => 
       protocol: "anthropic-messages",
       baseUrl: "https://api.minimaxi.com/anthropic",
     });
+    expect(resolveHubProviderEndpointForRuntime(minimax, "deepseek-harness-acp")).toEqual({
+      protocol: "anthropic-messages",
+      baseUrl: "https://api.minimaxi.com/anthropic",
+    });
+    expect(
+      resolveHubProviderEndpointForRuntime(
+        { protocol: "openai-responses", baseUrl: "https://api.openai.com/v1" },
+        "deepseek-harness-acp",
+      ),
+    ).toBeNull();
 
     // Legacy single-protocol OpenAI-only provider still blocks claude-agent-sdk
     const openaiOnly = {

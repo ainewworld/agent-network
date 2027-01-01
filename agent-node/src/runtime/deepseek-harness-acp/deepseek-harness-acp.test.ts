@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +25,12 @@ import { acpPermissionDecision, grokAcpPolicy } from "../acp-runner/permission-p
 import { formatAcpUserError } from "../acp-runner/user-error.js";
 import { computeApplyMode, isDeepSeekHarnessRuntime, validateLocalPatch } from "../config-apply.js";
 import { _internals as daemonInternals } from "../create-node-daemon.js";
-import { isHotSecretActivationSupported } from "../hot-secrets.js";
+import {
+  computeBootShadowedKeys,
+  createHotSecretController,
+  isHotSecretActivationSupported,
+} from "../hot-secrets.js";
+import { operateNodeSecrets } from "../node-secrets.js";
 import { matchesManagedChildProcessKind } from "../managed-child-registry.js";
 import { skillRootsForRuntime, teamSkillDests } from "../node-skills.js";
 import { resolveReportedSessionId } from "../reported-session-id.js";
@@ -520,6 +526,178 @@ rl.on("line", (line) => {
       else process.env.AWS_SECRET_ACCESS_KEY = prevAwsSecret;
       if (prevDeepSeekKey === undefined) delete process.env.DEEPSEEK_API_KEY;
       else process.env.DEEPSEEK_API_KEY = prevDeepSeekKey;
+    }
+  });
+
+  test("hot-secret rotation & revocation invalidate warm DSH child and propagate new DEEPSEEK_API_KEY without node restart", async () => {
+    const dir = makeTempDir("dsh-hot-secret-");
+    const logPath = join(dir, "dsh-hot.jsonl");
+    const fakeDsh = writeFakeDshScript(dir);
+    const warm = createDshWarmSessionManager({ idleTtlMs: 60_000 });
+    const prevKey = process.env.DEEPSEEK_API_KEY;
+    const prevAnthropicAuth = process.env.ANTHROPIC_AUTH_TOKEN;
+
+    delete process.env.DEEPSEEK_API_KEY;
+    process.env.ANTHROPIC_AUTH_TOKEN = "sk-ant-auth-token-ok";
+
+    let busy = false;
+    let invalidateCount = 0;
+    const nodeId = "n_dsh_hot_1";
+    const netId = "net_dsh_hot";
+
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({ node_id: nodeId, network_id: netId, runtime: "deepseek-harness-acp" }),
+      { mode: 0o600 },
+    );
+    chmodSync(join(dir, "config.json"), 0o600);
+
+    const shadowed = computeBootShadowedKeys({
+      initialEnvKeys: Object.keys(process.env),
+      configEnv: null,
+    });
+
+    const controller = createHotSecretController({
+      nodeDir: dir,
+      env: process.env,
+      shadowedKeys: shadowed,
+      initialManagedKeys: [],
+      hotCapable: isHotSecretActivationSupported({
+        runtime: "deepseek-harness",
+        hasNodeSecretsDir: true,
+        hasNodeIdentity: true,
+      }),
+      isBusy: () => busy,
+      onEnvApplied: async () => {
+        invalidateCount += 1;
+        await warm.invalidate("hot-secret-applied");
+      },
+    });
+
+    try {
+      // 1. Initial key applied before first turn -> Turn 1 spawns warm child #1
+      operateNodeSecrets(dir, {
+        request_id: `nsk_${randomUUID()}`,
+        network_id: netId,
+        daemon_node_id: null,
+        node_id: nodeId,
+        action: "put",
+        key: "DEEPSEEK_API_KEY",
+        value: "sk-dsh-initial-v1",
+        revision: 0,
+      });
+      expect(await controller.applyAfterPersist({ action: "put", key: "DEEPSEEK_API_KEY" })).toBe("hot_applied");
+      expect(process.env.DEEPSEEK_API_KEY).toBe("sk-dsh-initial-v1");
+
+      const t1 = await runDshAcpTurn({
+        binary: fakeDsh,
+        cwd: dir,
+        prompt: "turn 1",
+        warmSession: warm,
+        env: { FAKE_DSH_LOG: logPath },
+      });
+      expect(t1.sessionId).toBe("dsh-sess-1");
+      expect(DSH_ACP_ALLOWED_ENV_KEYS.has("ANTHROPIC_AUTH_TOKEN")).toBe(true);
+
+      // 2. Idle hot-rotation -> invalidates warm child #1; Turn 2 spawns child #2 with new key & resumes session
+      operateNodeSecrets(dir, {
+        request_id: `nsk_${randomUUID()}`,
+        network_id: netId,
+        daemon_node_id: null,
+        node_id: nodeId,
+        action: "put",
+        key: "DEEPSEEK_API_KEY",
+        value: "sk-dsh-rotated-v2",
+        revision: 1,
+      });
+      expect(await controller.applyAfterPersist({ action: "put", key: "DEEPSEEK_API_KEY" })).toBe("hot_applied");
+      expect(process.env.DEEPSEEK_API_KEY).toBe("sk-dsh-rotated-v2");
+      expect(invalidateCount).toBe(2);
+
+      const t2 = await runDshAcpTurn({
+        binary: fakeDsh,
+        cwd: dir,
+        sessionId: t1.sessionId,
+        prompt: "turn 2",
+        warmSession: warm,
+        env: { FAKE_DSH_LOG: logPath },
+      });
+      expect(t2.reusedWarmSession).toBeUndefined();
+      expect(t2.sessionId).toBe("dsh-sess-1");
+
+      // 3. Rotation while busy -> deferred (hot_pending_idle), applied on flushPendingOnIdle()
+      busy = true;
+      operateNodeSecrets(dir, {
+        request_id: `nsk_${randomUUID()}`,
+        network_id: netId,
+        daemon_node_id: null,
+        node_id: nodeId,
+        action: "put",
+        key: "DEEPSEEK_API_KEY",
+        value: "sk-dsh-rotated-v3",
+        revision: 2,
+      });
+      expect(await controller.applyAfterPersist({ action: "put", key: "DEEPSEEK_API_KEY" })).toBe("hot_pending_idle");
+      expect(process.env.DEEPSEEK_API_KEY).toBe("sk-dsh-rotated-v2");
+      busy = false;
+      expect(await controller.flushPendingOnIdle()).toBe(true);
+      expect(process.env.DEEPSEEK_API_KEY).toBe("sk-dsh-rotated-v3");
+
+      const t3 = await runDshAcpTurn({
+        binary: fakeDsh,
+        cwd: dir,
+        sessionId: t2.sessionId,
+        prompt: "turn 3",
+        warmSession: warm,
+        env: { FAKE_DSH_LOG: logPath },
+      });
+      expect(t3.reusedWarmSession).toBeUndefined();
+
+      // 4. Revocation -> deletes DEEPSEEK_API_KEY & invalidates warm child #3; Turn 4 never sees revoked key
+      operateNodeSecrets(dir, {
+        request_id: `nsk_${randomUUID()}`,
+        network_id: netId,
+        daemon_node_id: null,
+        node_id: nodeId,
+        action: "delete",
+        key: "DEEPSEEK_API_KEY",
+        revision: 3,
+      });
+      expect(await controller.applyAfterPersist({ action: "delete", key: "DEEPSEEK_API_KEY" })).toBe("hot_applied");
+      expect(process.env.DEEPSEEK_API_KEY).toBeUndefined();
+
+      await runDshAcpTurn({
+        binary: fakeDsh,
+        cwd: dir,
+        sessionId: t3.sessionId,
+        prompt: "turn 4",
+        warmSession: warm,
+        env: { FAKE_DSH_LOG: logPath },
+      });
+
+      await warm.close("test-done");
+
+      const { readFileSync } = await import("node:fs");
+      const frames = readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
+      const boots = frames.filter((f) => f.kind === "boot");
+      expect(boots.map((b) => b.env.DEEPSEEK_API_KEY)).toEqual([
+        "sk-dsh-initial-v1",
+        "sk-dsh-rotated-v2",
+        "sk-dsh-rotated-v3",
+        null,
+      ]);
+      const closeFrames = frames.filter((f) => f.kind === "rx" && f.method === "session/close");
+      expect(closeFrames.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      controller.dispose();
+      await warm.close("cleanup").catch(() => undefined);
+      if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+      else process.env.DEEPSEEK_API_KEY = prevKey;
+      if (prevAnthropicAuth === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
+      else process.env.ANTHROPIC_AUTH_TOKEN = prevAnthropicAuth;
     }
   });
 });

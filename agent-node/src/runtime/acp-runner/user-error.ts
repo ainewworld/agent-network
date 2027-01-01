@@ -30,6 +30,18 @@ const NETWORK_REQWEST_RE = /reqwest error\b[^\n]*error sending request for url/i
 
 const MISSING_CREDENTIAL_RE = /\b(MISSING_CREDENTIAL|INVALID_CREDENTIAL)\b/i;
 
+const DSH_AUTH_FAIL_RE =
+  /\b(?:invalid_api_key|authentication_error|authentication\s+fails|incorrect\s+api\s+key|invalid\s+x-api-key|unauthorized)\b|\b(?:http\s*|status[=:\s]+)(?:401|403)\b/i;
+
+const DSH_MODEL_NOT_FOUND_RE =
+  /\b(?:model_not_found|model\s+not\s+exist|not_found_error)\b/i;
+
+const DSH_RATE_LIMIT_RE =
+  /\b(?:rate_limit_exceeded|too\s+many\s+requests)\b|\b(?:http\s*|status[=:\s]+)429\b/i;
+
+const DSH_NETWORK_RE =
+  /\b(?:fetch\s+failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)\b/i;
+
 function displayNameFor(runtimeLabel: string): string {
   if (runtimeLabel === "antigravity") return "Antigravity";
   if (runtimeLabel === "grok") return "Grok";
@@ -92,6 +104,22 @@ export function formatAcpUserError(runtimeLabel: string, err: unknown): string |
   // 1b. Missing / invalid model credentials (verbatim from DeepSeek Harness LLM adapters).
   if (runtimeLabel === "deepseek-harness" && MISSING_CREDENTIAL_RE.test(combined)) {
     return `这台机器上的 ${name} 缺少有效的模型凭据（如 DEEPSEEK_API_KEY 或 ~/.dsh/.credentials.yaml）。请配置凭据后再发一次。`;
+  }
+
+  // 1c. Invalid / unauthorized API key, unknown model, rate limit, or network failure for DSH.
+  if (runtimeLabel === "deepseek-harness") {
+    if (httpStatus === 401 || httpStatus === 403 || DSH_AUTH_FAIL_RE.test(combined)) {
+      return `这台机器上的 ${name} API Key 无效或未授权。请检查并更新 API Key 后重试。`;
+    }
+    if (httpStatus === 404 || DSH_MODEL_NOT_FOUND_RE.test(combined)) {
+      return `这台机器上的 ${name} 模型不可用（模型名不存在或当前 Key 无权限）。请检查模型名称后重试。`;
+    }
+    if (httpStatus === 429 || DSH_RATE_LIMIT_RE.test(combined)) {
+      return `这台机器上的 ${name} 触发了接口限流（429）。请稍后重试。`;
+    }
+    if (DSH_NETWORK_RE.test(combined)) {
+      return `这台机器暂时连不上 ${name} 模型服务。请检查这台机器的网络或代理设置，然后再发一次。`;
+    }
   }
 
   // 2. CLI binary missing (Node spawn ENOENT or readiness missingBinary).
