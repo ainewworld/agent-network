@@ -1,10 +1,10 @@
 // #6197 PR 1 — Unit & integration tests for host_supervisor whitelisted isolated Codex CLI installer,
 // automatic PATH discovery, runtime_readiness auto-refresh, daemon_capabilities, and doorbell ops.
 
-import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter as pathDelimiter, join } from "node:path";
 import {
   buildSafeInstallerEnv,
   createRuntimeInstaller,
@@ -30,14 +30,75 @@ import {
 } from "./runtime-readiness.js";
 import { processRulesFileRequests, type RulesFileRequest } from "./rules-file.js";
 
+// The integration tests below spawn the staged CLI / npm for real, so they follow the HOST platform:
+// POSIX `#!/bin/sh` fixtures cannot be spawned on native Windows, where npm writes `.cmd` shims instead.
+const HOST: NodeJS.Platform = process.platform;
+const HOST_IS_WIN = HOST === "win32";
+/** Installer env is allowlist-only; cmd.exe needs ComSpec/SystemRoot to run `.cmd` shims on Windows. */
+const HOST_DAEMON_ENV_BASE: Record<string, string | undefined> = HOST_IS_WIN
+  ? { ComSpec: process.env.ComSpec, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP }
+  : {};
+// #81 — deepseek-harness-acp is admitted on native Windows by default, so the readiness boundary is crossed
+// with an EMPTY daemon env (no ANET_ALLOW_ACP_WINDOWS): this is the regression test for the default admission.
+const DSH_WIN_GATE_ENV: Record<string, string | undefined> = {};
+
 function writeFakeCliBin(stageDir: string, binName: string, versionOutput: string, exitCode = 0): string {
   const binDir = join(stageDir, "node_modules", ".bin");
   mkdirSync(binDir, { recursive: true });
-  const binPath = join(binDir, binName);
+  const binPath = join(binDir, HOST_IS_WIN ? `${binName}.cmd` : binName);
+  if (HOST_IS_WIN) {
+    // npm creates `.cmd` shims on Windows; the installer runs them through cmd.exe (shell: true),
+    // or `node.exe <jsEntry> --version` (shell: false) when the package ships a JS entry (see writeFakeDshJsEntry).
+    writeFileSync(binPath, `@echo off\r\necho ${versionOutput}\r\nexit /b ${exitCode}\r\n`);
+    return binPath;
+  }
   const script = `#!/bin/sh\necho ${JSON.stringify(versionOutput)}\nexit ${exitCode}\n`;
   writeFileSync(binPath, script, { mode: 0o755 });
   chmodSync(binPath, 0o755);
   return binPath;
+}
+
+/** Windows zero-shell verify path: `node.exe <stage>/node_modules/@deepseek-ai/dsh/lib/bin.js --version`. */
+function writeFakeDshJsEntry(stageDir: string, versionOutput: string): void {
+  const libDir = join(stageDir, "node_modules", "@deepseek-ai", "dsh", "lib");
+  mkdirSync(libDir, { recursive: true });
+  writeFileSync(join(libDir, "bin.js"), `console.log(${JSON.stringify(versionOutput)});\n`);
+}
+
+/**
+ * Native Windows fake-node fixture for the DEFAULT npm runner test: the installer's Windows branch runs
+ * `execPath <node_modules/npm/bin/npm-cli.js> ...` (zero shell), so the fake bin dir needs a real node.exe
+ * (tests run under bun, so process.execPath is bun.exe). It lives in its own per-process temp dir — NOT under
+ * the test's `home` — because a child that was just killed by `taskkill /F` keeps its image briefly locked on
+ * Windows, which would turn `rmSync(home)` into a flaky EBUSY.
+ */
+let fakeNodeDir: string | null = null;
+function fakeNodeExeDir(): string {
+  if (fakeNodeDir) return fakeNodeDir;
+  const realNode = Bun.which("node");
+  if (!realNode) throw new Error("native Windows fixture needs node.exe on PATH");
+  fakeNodeDir = mkdtempSync(join(tmpdir(), `anet-rinst-fakenode-${process.pid}-`));
+  copyFileSync(realNode, join(fakeNodeDir, "node.exe"));
+  return fakeNodeDir;
+}
+afterAll(() => {
+  const dir = fakeNodeDir;
+  if (!dir) return;
+  rmSyncWithRetry(dir);
+});
+
+/** Windows: a child that was just killed keeps its cwd (`<home>/.anet-tools`) and image locked until the parent
+ *  releases the process handle, so recursive cleanup of a temp dir needs a short retry window. */
+function rmSyncWithRetry(path: string, attempts = 50, delayMs = 100): void {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (e) {
+      if (attempt === attempts - 1) throw e;
+      Bun.sleepSync(delayMs);
+    }
+  }
 }
 
 function writeFakeCodexBin(stageDir: string, versionOutput: string, exitCode = 0): string {
@@ -150,8 +211,9 @@ describe("#6197 runtime-installer: single-flight, atomic swap, failure rollback,
 
       const installer = createRuntimeInstaller({
         home,
-        platform: "linux",
+        platform: HOST,
         daemonEnv: {
+          ...HOST_DAEMON_ENV_BASE,
           HOME: home,
           PATH: process.env.PATH,
           HTTPS_PROXY: "http://127.0.0.1:7890",
@@ -206,8 +268,8 @@ describe("#6197 runtime-installer: single-flight, atomic swap, failure rollback,
       });
 
       // Target installed cleanly, zero leftover staging/backup dirs, hook fired with live binDir
-      const expectedBinDir = managedRuntimeToolBinDir(home, "codex", "linux");
-      expect(existsSync(join(expectedBinDir, "codex"))).toBe(true);
+      const expectedBinDir = managedRuntimeToolBinDir(home, "codex", HOST);
+      expect(existsSync(join(expectedBinDir, HOST_IS_WIN ? "codex.cmd" : "codex"))).toBe(true);
       expect(readdirSync(join(home, ".anet-tools"))).toEqual(["codex-cli"]);
       expect(hookEvents).toEqual([{ runtime: "codex", version: "0.177.4", binDir: expectedBinDir }]);
       installer.close();
@@ -220,7 +282,7 @@ describe("#6197 runtime-installer: single-flight, atomic swap, failure rollback,
     const home = mkdtempSync(join(tmpdir(), "anet-rinst-rollback-"));
     try {
       // Seed an existing working v0.150.0 installation
-      const liveRoot = managedRuntimeToolRoot(home, "codex", "linux");
+      const liveRoot = managedRuntimeToolRoot(home, "codex", HOST);
       writeFakeCodexBin(liveRoot, "codex-cli 0.150.0");
       const markerPath = join(liveRoot, "sentinel.txt");
       writeFileSync(markerPath, "keep-me-v0.150.0");
@@ -228,7 +290,7 @@ describe("#6197 runtime-installer: single-flight, atomic swap, failure rollback,
       // Case 1: npm install fails with leaked secret + path -> error is redacted & old install intact
       const failNpm = createRuntimeInstaller({
         home,
-        platform: "linux",
+        platform: HOST,
         runNpmInstall: async () => ({
           ok: false,
           code: "npm_install_failed",
@@ -252,7 +314,8 @@ describe("#6197 runtime-installer: single-flight, atomic swap, failure rollback,
       // Case 2: npm succeeds but staged `codex --version` fails -> old install remains intact
       const failVerify = createRuntimeInstaller({
         home,
-        platform: "linux",
+        platform: HOST,
+        daemonEnv: HOST_DAEMON_ENV_BASE,
         runNpmInstall: async (inv) => {
           const stageDir = inv.args[inv.args.indexOf("--prefix") + 1];
           writeFakeCodexBin(stageDir, "broken binary", 1);
@@ -277,50 +340,65 @@ describe("#6197 runtime-installer: single-flight, atomic swap, failure rollback,
 
   test("default execFile('npm', ..., { shell: false }) runner succeeds end-to-end with a real fake npm executable and handles install timeout cleanly", async () => {
     const home = mkdtempSync(join(tmpdir(), "anet-rinst-realnpm-"));
-    const fakeBinDir = join(home, "fake-bin");
-    mkdirSync(fakeBinDir, { recursive: true });
+    const fakeBinDir = HOST_IS_WIN ? fakeNodeExeDir() : join(home, "fake-bin");
+    if (!HOST_IS_WIN) mkdirSync(fakeBinDir, { recursive: true });
     try {
-      // 1) Real fake npm executable that validates exact argv and writes a fake codex binary into stageDir
-      const fakeNpm = join(fakeBinDir, "npm");
+      // 1) Real fake npm that validates exact argv and writes a fake codex binary into stageDir.
+      //    POSIX: a `#!/usr/bin/env node` executable on PATH (the default runner spawns `npm` with shell: false).
+      //    Native Windows: the default runner never spawns `npm` / `npm.cmd`; it resolves
+      //    `node_modules/npm/bin/npm-cli.js` beside execPath and runs `node.exe <npm-cli.js> ...` (zero shell),
+      //    so give it a private node.exe copy + fake npm-cli.js inside the fake bin dir.
       const argvCapture = join(home, "npm-argv.json");
-      writeFileSync(
-        fakeNpm,
-        `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-const args = process.argv.slice(2);
-fs.writeFileSync(${JSON.stringify(argvCapture)}, JSON.stringify(args));
-if (process.env.FAKE_NPM_HANG === "1") {
-  setTimeout(() => {}, 30000);
-  return;
-}
-const prefixIdx = args.indexOf("--prefix");
-const stageDir = args[prefixIdx + 1];
-const binDir = path.join(stageDir, "node_modules", ".bin");
-fs.mkdirSync(binDir, { recursive: true });
-const codexPath = path.join(binDir, "codex");
-fs.writeFileSync(codexPath, "#!/bin/sh\\necho 'codex-cli 0.178.0'\\n", { mode: 0o755 });
-fs.chmodSync(codexPath, 0o755);
-`,
-        { mode: 0o755 },
-      );
-      chmodSync(fakeNpm, 0o755);
+      const fakeNpmBody = [
+        `const fs = require("node:fs");`,
+        `const path = require("node:path");`,
+        `const args = process.argv.slice(2);`,
+        `fs.writeFileSync(${JSON.stringify(argvCapture)}, JSON.stringify(args));`,
+        `if (process.env.FAKE_NPM_HANG === "1") {`,
+        `  setTimeout(() => {}, 30000);`,
+        `  return;`,
+        `}`,
+        `const prefixIdx = args.indexOf("--prefix");`,
+        `const stageDir = args[prefixIdx + 1];`,
+        `const binDir = path.join(stageDir, "node_modules", ".bin");`,
+        `fs.mkdirSync(binDir, { recursive: true });`,
+        `if (process.platform === "win32") {`,
+        `  fs.writeFileSync(path.join(binDir, "codex.cmd"), "@echo off\\r\\necho codex-cli 0.178.0\\r\\nexit /b 0\\r\\n");`,
+        `} else {`,
+        `  const codexPath = path.join(binDir, "codex");`,
+        `  fs.writeFileSync(codexPath, "#!/bin/sh\\necho 'codex-cli 0.178.0'\\n", { mode: 0o755 });`,
+        `  fs.chmodSync(codexPath, 0o755);`,
+        `}`,
+        ``,
+      ].join("\n");
+      let fakeNpm: string;
+      if (HOST_IS_WIN) {
+        fakeNpm = join(fakeBinDir, "node_modules", "npm", "bin", "npm-cli.js");
+        mkdirSync(join(fakeBinDir, "node_modules", "npm", "bin"), { recursive: true });
+        writeFileSync(fakeNpm, fakeNpmBody);
+      } else {
+        fakeNpm = join(fakeBinDir, "npm");
+        writeFileSync(fakeNpm, `#!/usr/bin/env node\n${fakeNpmBody}`, { mode: 0o755 });
+        chmodSync(fakeNpm, 0o755);
+      }
 
       const installer = createRuntimeInstaller({
         home,
-        platform: "linux",
+        platform: HOST,
         daemonEnv: {
+          ...HOST_DAEMON_ENV_BASE,
           HOME: home,
-          PATH: `${fakeBinDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+          PATH: `${fakeBinDir}${pathDelimiter}${process.env.PATH ?? "/usr/bin:/bin"}`,
           HTTPS_PROXY: "http://127.0.0.1:7890",
         },
         // Use the fake node/npm dir on PATH with default execFile runner (no runNpmInstall stub!)
-        execPath: join(fakeBinDir, "node-placeholder"),
+        execPath: join(fakeBinDir, HOST_IS_WIN ? "node.exe" : "node-placeholder"),
       });
 
       const started = installer.start("codex", "req_real_exec");
       expect(started.ok).toBe(true);
-      const done = await waitForJobState(() => installer.read("req_real_exec"), ["succeeded", "failed"], 5_000);
+      // Freshly created executables can sit ~3-4s in Windows reputation checks before their first spawn.
+      const done = await waitForJobState(() => installer.read("req_real_exec"), ["succeeded", "failed"], HOST_IS_WIN ? 30_000 : 5_000);
       expect(done).toEqual({
         ok: true,
         request_id: "req_real_exec",
@@ -334,26 +412,30 @@ fs.chmodSync(codexPath, 0o755);
       expect(recordedArgs[5]).toBe("@openai/codex");
       installer.close();
 
-      // 2) Timeout path kills hanging child and cleans up staging without touching installed codex-cli
-      const slowNpm = join(fakeBinDir, "npm");
-      writeFileSync(
-        slowNpm,
-        `#!/usr/bin/env node\nsetTimeout(() => {}, 60000);\n`,
-        { mode: 0o755 },
-      );
-      chmodSync(slowNpm, 0o755);
+      // 2) Timeout path kills hanging child (whole tree on Windows via taskkill /T) and cleans up staging
+      //    without touching installed codex-cli
+      const hangScript = "setTimeout(() => {}, 60000);\n";
+      if (HOST_IS_WIN) {
+        writeFileSync(fakeNpm, hangScript);
+      } else {
+        const slowNpm = join(fakeBinDir, "npm");
+        writeFileSync(slowNpm, `#!/usr/bin/env node\n${hangScript}`, { mode: 0o755 });
+        chmodSync(slowNpm, 0o755);
+      }
       const timeoutInstaller = createRuntimeInstaller({
         home,
-        platform: "linux",
+        platform: HOST,
         installTimeoutMs: 1_000,
         daemonEnv: {
+          ...HOST_DAEMON_ENV_BASE,
           HOME: home,
-          PATH: `${fakeBinDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+          PATH: `${fakeBinDir}${pathDelimiter}${process.env.PATH ?? "/usr/bin:/bin"}`,
         },
-        execPath: join(fakeBinDir, "node-placeholder"),
+        execPath: join(fakeBinDir, HOST_IS_WIN ? "node.exe" : "node-placeholder"),
       });
       timeoutInstaller.start("codex", "req_real_timeout");
-      const timedOut = await waitForJobState(() => timeoutInstaller.read("req_real_timeout"), ["succeeded", "failed"], 4_000);
+      // `install_timeout` resolves only once the killed child has closed; on Windows that can take several seconds.
+      const timedOut = await waitForJobState(() => timeoutInstaller.read("req_real_timeout"), ["succeeded", "failed"], HOST_IS_WIN ? 30_000 : 4_000);
       expect(timedOut.ok).toBe(true);
       if (timedOut.ok) {
         expect(timedOut.state).toBe("failed");
@@ -363,9 +445,9 @@ fs.chmodSync(codexPath, 0o755);
       expect(readdirSync(join(home, ".anet-tools"))).toEqual(["codex-cli"]);
       timeoutInstaller.close();
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      rmSyncWithRetry(home); // the killed npm child's cwd lives under home on Windows
     }
-  });
+  }, HOST_IS_WIN ? 90_000 : 30_000);
 
   test("close() cancels active install cleanly and unknown read returns not_found", async () => {
     const home = mkdtempSync(join(tmpdir(), "anet-rinst-close-"));
@@ -411,39 +493,47 @@ describe("#6197 PATH auto-discovery, child env passthrough & readiness refresh",
       writeFileSync(join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { refresh_token: "rt-test" } }));
 
       // Before install: managed dir does not exist -> minimalEnv PATH has no .anet-tools
-      expect(existingManagedRuntimeToolBinDirs(home, "linux")).toEqual([]);
-      const beforeEnv = minimalEnv({}, "linux", { HOME: home });
+      expect(existingManagedRuntimeToolBinDirs(home, HOST)).toEqual([]);
+      const beforeEnv = minimalEnv({}, HOST, { HOME: home });
       expect(beforeEnv.PATH).not.toContain(".anet-tools");
 
       // Readiness with isolated minimal PATH reports missing_cli
+      // (native Windows refuses codex-app-server at the #6238 daemon boundary -> `unknown` before any CLI step)
       const beforeDeps = {
-        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: "linux" }),
+        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: HOST, daemonEnv: HOST_DAEMON_ENV_BASE }),
         httpHead: async () => "reachable" as const,
         codexSharedCount: () => 0,
       };
       const beforeReady = await probeRuntimeReadiness(["codex-app-server"], beforeDeps);
-      expect(beforeReady["codex-app-server"].state).toBe("missing_cli");
+      expect(beforeReady["codex-app-server"].state).toBe(HOST_IS_WIN ? "unknown" : "missing_cli");
 
       // Now install fake codex into ~/.anet-tools/codex-cli
-      const liveRoot = managedRuntimeToolRoot(home, "codex", "linux");
-      const binDir = managedRuntimeToolBinDir(home, "codex", "linux");
+      const liveRoot = managedRuntimeToolRoot(home, "codex", HOST);
+      const binDir = managedRuntimeToolBinDir(home, "codex", HOST);
       writeFakeCodexBin(liveRoot, "codex-cli 0.177.4");
 
       // After install: BOTH minimalEnv (child node spawn) AND realReadinessDeps automatically include binDir!
-      expect(existingManagedRuntimeToolBinDirs(home, "linux")).toEqual([binDir]);
-      const afterEnv = minimalEnv({}, "linux", { HOME: home });
-      expect(afterEnv.PATH?.split(":")).toContain(binDir);
+      expect(existingManagedRuntimeToolBinDirs(home, HOST)).toEqual([binDir]);
+      const afterEnv = minimalEnv({}, HOST, { HOME: home });
+      expect(afterEnv.PATH?.split(pathDelimiter)).toContain(binDir);
 
       const afterDeps = {
-        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: "linux" }),
+        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: HOST, daemonEnv: HOST_DAEMON_ENV_BASE }),
         httpHead: async () => "reachable" as const,
         codexSharedCount: () => 0,
       };
-      expect(afterDeps.childEnv.PATH?.split(":")).toContain(binDir);
+      expect(afterDeps.childEnv.PATH?.split(pathDelimiter)).toContain(binDir);
       const afterReady = await probeRuntimeReadiness(["codex-app-server"], afterDeps);
-      expect(afterReady["codex-app-server"].state).toBe("ready");
-      expect(afterReady["codex-app-server"].ok).toBe(true);
-      expect(afterReady["codex-app-server"].version).toBe("0.177.4");
+      if (HOST_IS_WIN) {
+        // codex-app-server stays daemon-unsupported on native Windows (#6238); PATH auto-discovery itself is
+        // asserted above for both envs, and the dsh readiness path end-to-end is covered by the #81 test below.
+        expect(afterReady["codex-app-server"].ok).toBe(false);
+        expect(afterReady["codex-app-server"].state).toBe("unknown");
+      } else {
+        expect(afterReady["codex-app-server"].state).toBe("ready");
+        expect(afterReady["codex-app-server"].ok).toBe(true);
+        expect(afterReady["codex-app-server"].version).toBe("0.177.4");
+      }
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -464,7 +554,7 @@ describe("#6197 PATH auto-discovery, child env passthrough & readiness refresh",
           home: "/tmp/fake-home",
           childEnv: { HOME: "/tmp/fake-home", PATH: "/usr/bin" },
           daemonEnv: {},
-          fileExists: (p) => p.endsWith(".codex/auth.json"),
+          fileExists: (p) => p.replace(/\\/g, "/").endsWith(".codex/auth.json"), // host join() may use "\" on Windows
           // Pass 1 sees a broken CLI (slow execVersion returning error); Pass 2 sees installed v0.177.4
           resolveOnPath: () => (pass === 1 || cliInstalled ? "/tmp/fake-home/.anet-tools/codex-cli/node_modules/.bin/codex" : null),
           execVersion: async () => {
@@ -506,7 +596,8 @@ describe("#6197 doorbell ops (runtime_install_start / read / runtime_readiness_r
       let refreshCount = 0;
       const installer = createRuntimeInstaller({
         home,
-        platform: "linux",
+        platform: HOST,
+        daemonEnv: HOST_DAEMON_ENV_BASE,
         runNpmInstall: async (inv) => {
           const stageDir = inv.args[inv.args.indexOf("--prefix") + 1];
           writeFakeCodexBin(stageDir, "codex-cli 0.177.4");
@@ -661,7 +752,7 @@ describe("#81 dsh (@deepseek-ai/dsh) isolated installer, readiness discovery & z
 
       // Before install: deepseek-harness-acp reports missing_cli on isolated PATH
       const beforeDeps = {
-        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: "linux" }),
+        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: HOST, daemonEnv: DSH_WIN_GATE_ENV }),
         httpHead: async () => "reachable" as const,
         codexSharedCount: () => 0,
       };
@@ -672,12 +763,15 @@ describe("#81 dsh (@deepseek-ai/dsh) isolated installer, readiness discovery & z
       const hookEvents: Array<{ runtime: string; version: string; binDir: string }> = [];
       const installer = createRuntimeInstaller({
         home,
-        platform: "linux",
-        daemonEnv: { HOME: home, PATH: process.env.PATH, DEEPSEEK_API_KEY: "sk-never-pass-to-npm" },
+        platform: HOST,
+        daemonEnv: { ...HOST_DAEMON_ENV_BASE, HOME: home, PATH: process.env.PATH, DEEPSEEK_API_KEY: "sk-never-pass-to-npm" },
         runNpmInstall: async (inv) => {
           seenInvocations.push(inv);
           const stageDir = inv.args[inv.args.indexOf("--prefix") + 1];
-          writeFakeCliBin(stageDir, "dsh", "dsh 0.4.0-rc.2");
+          // Windows: the `.cmd` shim deliberately exits 1, so BOTH the installer verify and the readiness
+          // probe below must take the zero-shell `node.exe lib/bin.js` path PR 1's isolated install relies on.
+          writeFakeCliBin(stageDir, "dsh", "dsh 0.4.0-rc.2", HOST_IS_WIN ? 1 : 0);
+          if (HOST_IS_WIN) writeFakeDshJsEntry(stageDir, "dsh 0.4.0-rc.2"); // -> `node.exe lib/bin.js --version`, shell: false
           return { ok: true };
         },
         onInstallSuccess: (info) => {
@@ -704,14 +798,14 @@ describe("#81 dsh (@deepseek-ai/dsh) isolated installer, readiness discovery & z
       expect(seenInvocations[0].args[seenInvocations[0].args.length - 1]).toBe("@deepseek-ai/dsh");
       expect(seenInvocations[0].env.DEEPSEEK_API_KEY).toBeUndefined();
 
-      const expectedBinDir = managedRuntimeToolBinDir(home, "dsh", "linux");
+      const expectedBinDir = managedRuntimeToolBinDir(home, "dsh", HOST);
       expect(hookEvents).toEqual([{ runtime: "dsh", version: "0.4.0-rc.2", binDir: expectedBinDir }]);
-      expect(existingManagedRuntimeToolBinDirs(home, "linux")).toEqual([expectedBinDir]);
-      expect(minimalEnv({}, "linux", { HOME: home }).PATH?.split(":")).toContain(expectedBinDir);
+      expect(existingManagedRuntimeToolBinDirs(home, HOST)).toEqual([expectedBinDir]);
+      expect(minimalEnv({}, HOST, { HOME: home }).PATH?.split(pathDelimiter)).toContain(expectedBinDir);
 
       // Post-install readiness automatically discovers ~/.anet-tools/dsh-cli/node_modules/.bin/dsh
       const afterDeps = {
-        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: "linux" }),
+        ...realReadinessDeps({ childEnv: { HOME: home, PATH: "/nonexistent-bin" }, platform: HOST, daemonEnv: DSH_WIN_GATE_ENV }),
         httpHead: async () => "reachable" as const,
         codexSharedCount: () => 0,
       };
@@ -746,15 +840,15 @@ describe("#81 dsh (@deepseek-ai/dsh) isolated installer, readiness discovery & z
     });
 
     const posixCmd = resolveStagedVerifyCommand(
-      "/home/dev/.anet-tools/.dsh-cli.staging-1/node_modules/.bin/dsh",
-      "/home/dev/.anet-tools/.dsh-cli.staging-1",
+      "/home/user/.anet-tools/.dsh-cli.staging-1/node_modules/.bin/dsh",
+      "/home/user/.anet-tools/.dsh-cli.staging-1",
       "dsh",
       "linux",
       "/usr/local/bin/node",
       () => true,
     );
     expect(posixCmd).toEqual({
-      command: "/home/dev/.anet-tools/.dsh-cli.staging-1/node_modules/.bin/dsh",
+      command: "/home/user/.anet-tools/.dsh-cli.staging-1/node_modules/.bin/dsh",
       args: ["--version"],
       shell: false,
     });

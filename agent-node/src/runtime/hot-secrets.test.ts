@@ -37,6 +37,19 @@ let fakeUpstream: ReturnType<typeof Bun.serve>;
 let upstreamBase = '';
 const capturedRequests: Array<{ path: string; auth: string | null; apiKey: string | null; session: string | null }> = [];
 
+// #81 — the ACP launchers spawn the CLI binary directly (no shell), and native Windows cannot spawn a
+// `#!/bin/sh` file (EFTYPE). Host-aware fake CLI: win32 runs the SAME fake JS entry through
+// `process.execPath` — grok via `runGrokAcpTurn`'s `argv` passthrough, agy via its fixed `acp` argv,
+// which node resolves as the bare entry `<cwd>/acp.js`. Both still exercise the real turn → AcpClient →
+// spawn path; POSIX keeps the shell wrapper.
+const HOST_IS_WIN = process.platform === 'win32';
+function writeFakeAcpCli(binPath: string, jsPath: string): { binary: string; argv?: string[] } {
+  if (HOST_IS_WIN) return { binary: process.execPath, argv: [jsPath] };
+  writeFileSync(binPath, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(jsPath)} "$@"\n`);
+  chmodSync(binPath, 0o755);
+  return { binary: binPath };
+}
+
 function makeNodeDir(name: string, extraConfig: Record<string, unknown> = {}) {
   const dir = join(ROOT, name);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -572,8 +585,7 @@ rl.on('line', async (line) => {
 });
 `,
     );
-    writeFileSync(fakeGrokBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeGrokJs)} "$@"\n`);
-    chmodSync(fakeGrokBin, 0o755);
+    const fakeGrok = writeFakeAcpCli(fakeGrokBin, fakeGrokJs);
 
     const ctrl = createHotSecretController({
       nodeDir: dir,
@@ -587,12 +599,12 @@ rl.on('line', async (line) => {
     try {
       putSecretToDisk(dir, nodeId, networkId, 'GROK_CODE_XAI_API_KEY', 'xai-old-key-111', 0);
       expect(await ctrl.applyAfterPersist({ action: 'put', key: 'GROK_CODE_XAI_API_KEY' })).toBe('hot_applied');
-      const t1 = await runGrokAcpTurn({ prompt: 'turn1', cwd: dir, binary: fakeGrokBin, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
+      const t1 = await runGrokAcpTurn({ prompt: 'turn1', cwd: dir, ...fakeGrok, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
       expect(t1.replyText).toContain('grok-ok');
 
       putSecretToDisk(dir, nodeId, networkId, 'GROK_CODE_XAI_API_KEY', 'xai-new-key-222', 1);
       expect(await ctrl.applyAfterPersist({ action: 'put', key: 'GROK_CODE_XAI_API_KEY' })).toBe('hot_applied');
-      const t2 = await runGrokAcpTurn({ prompt: 'turn2', cwd: dir, sessionId: t1.sessionId, binary: fakeGrokBin, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
+      const t2 = await runGrokAcpTurn({ prompt: 'turn2', cwd: dir, sessionId: t1.sessionId, ...fakeGrok, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
       expect(t2.replyText).toContain('grok-ok');
 
       const hits = capturedRequests.filter((r) => r.path === '/grok-acp');
@@ -611,7 +623,9 @@ rl.on('line', async (line) => {
     const prevKey = process.env.AGY_TEST_API_KEY;
     delete process.env.AGY_TEST_API_KEY;
     const fakeAgyBin = join(dir, 'fake-agy-acp.sh');
-    const fakeAgyJs = join(dir, 'fake-agy-acp.mjs');
+    // win32: the agy launcher spawns `binary` with the fixed argv `acp`; node resolves that bare entry
+    // from the child cwd, so the fake JS must live at `<cwd>/acp.js` there (see writeFakeAcpCli).
+    const fakeAgyJs = HOST_IS_WIN ? join(dir, 'acp.js') : join(dir, 'fake-agy-acp.mjs');
     writeFileSync(
       fakeAgyJs,
       `import { createInterface } from 'node:readline';
@@ -643,8 +657,7 @@ rl.on('line', async (line) => {
 });
 `,
     );
-    writeFileSync(fakeAgyBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeAgyJs)} "$@"\n`);
-    chmodSync(fakeAgyBin, 0o755);
+    const fakeAgy = HOST_IS_WIN ? { binary: process.execPath } : writeFakeAcpCli(fakeAgyBin, fakeAgyJs);
 
     const ctrl = createHotSecretController({
       nodeDir: dir,
@@ -658,12 +671,12 @@ rl.on('line', async (line) => {
     try {
       putSecretToDisk(dir, nodeId, networkId, 'AGY_TEST_API_KEY', 'agy-old-key-333', 0);
       expect(await ctrl.applyAfterPersist({ action: 'put', key: 'AGY_TEST_API_KEY' })).toBe('hot_applied');
-      const t1 = await runAgyAcpTurn({ prompt: 'turn1', cwd: dir, binary: fakeAgyBin, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
+      const t1 = await runAgyAcpTurn({ prompt: 'turn1', cwd: dir, ...fakeAgy, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
       expect(t1.replyText).toContain('agy-reply-');
 
       putSecretToDisk(dir, nodeId, networkId, 'AGY_TEST_API_KEY', 'agy-new-key-444', 1);
       expect(await ctrl.applyAfterPersist({ action: 'put', key: 'AGY_TEST_API_KEY' })).toBe('hot_applied');
-      const t2 = await runAgyAcpTurn({ prompt: 'turn2', cwd: dir, sessionId: t1.sessionId, binary: fakeAgyBin, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
+      const t2 = await runAgyAcpTurn({ prompt: 'turn2', cwd: dir, sessionId: t1.sessionId, ...fakeAgy, timeoutMs: 10_000, handshakeTimeoutMs: 10_000, drainMs: 50 });
       expect(t2.replyText).toContain('agy-reply-');
 
       const hits = capturedRequests.filter((r) => r.path === '/agy-acp');
@@ -868,8 +881,7 @@ rl.on('line', (line) => {
 });
 `,
     );
-    writeFileSync(fakeGrokBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeGrokJs)} "$@"\n`);
-    chmodSync(fakeGrokBin, 0o755);
+    const fakeGrokInitial = writeFakeAcpCli(fakeGrokBin, fakeGrokJs);
 
     const saved: Record<string, string | undefined> = {};
     const set = (key: string, value: string) => {
@@ -914,7 +926,7 @@ rl.on('line', (line) => {
       const res = await runGrokAcpTurn({
         prompt: 'first cold-start turn',
         cwd: dir,
-        binary: fakeGrokBin,
+        ...fakeGrokInitial,
         env: { ...grokTurnEnv, ENV_FILE: envFile },
         timeoutMs: 10_000,
         handshakeTimeoutMs: 10_000,

@@ -21,11 +21,12 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, readdirSync, readFileSync, statSync } from "node:fs";
 import { connect as netConnect } from "node:net";
-import { join, delimiter as pathDelimiter, win32 } from "node:path";
+import { basename, join, delimiter as pathDelimiter, win32 } from "node:path";
 import { connect as tlsConnect } from "node:tls";
 import { codexFingerprintIndexDir, fingerprintRefreshToken } from "../codex-auth-fingerprint.js";
 import { describeWindowsRuntimeBoundary, windowsRuntimeSupported } from "../shared/windows-runtime.js";
 import { classifyAgyModelsOutput, type AgyLoginState } from "./antigravity-acp/agy-catalog.js";
+import { resolveDshLaunchCommand, type DshLaunchCommand } from "./deepseek-harness-acp/readiness.js";
 import { isAcceptedOpencodeVersionFor, opencodeGenerationSupport } from "./opencode-versions.js";
 import { existingManagedRuntimeToolBinDirs } from "./runtime-installer.js";
 
@@ -291,6 +292,14 @@ export function cliCandidatesOnPath(
   return out;
 }
 
+/** #81 — `deepseek-harness-acp`: an explicit DSH_BIN in the env the child will actually have (source-built
+ *  `apps/cli/lib/bin.js` or a custom `dsh` path) replaces the PATH lookup, exactly like the runtime's own
+ *  `dshBinary()` resolution, so the readiness probe, the create_node CLI gate and the node launch never disagree. */
+function dshBinOverride(runtime: string, childEnv: Record<string, string | undefined>): string | null {
+  if (runtime !== "deepseek-harness-acp") return null;
+  return childEnv.DSH_BIN?.trim() || null;
+}
+
 /** 某个 runtime 的必选 CLI 在子进程 PATH 上的结论。没有必选 CLI 时是 `not_required`。
  *  `missing` 与就绪状态 `missing_cli` 是同一条判据(找不到,或 `--version` 失败)。
  *  `--version` 超时是 `unknown`,不是 missing。建节点拒绝与自检必须走这里,避免两套结论。
@@ -312,7 +321,7 @@ export async function requiredCliStatus(
   if (!spec?.cli) return { cli: "not_required" };
   const command = spec.cli;
   if (!acceptVersion) {
-    const abs = io.resolveOnPath(command, pathValue);
+    const abs = io.resolveOnPath(command, pathValue) ?? dshBinOverride(runtime, childEnv);
     if (!abs) return { cli: "missing", command };
     const r = await io.execVersion(abs, childEnv, stepTimeoutMs);
     if (r.kind === "ok") return { cli: "found", command, version: extractVersion(r.stdout) };
@@ -567,11 +576,28 @@ export function resolveOnPathReal(bin: string, pathValue: string, platform: Node
   return null;
 }
 
+/** Native Windows: a `dsh.cmd` / `dsh.bat` npm shim must be probed exactly the way the ACP launch resolves
+ *  it (`node.exe <sibling @deepseek-ai/dsh/lib/bin.js>`, zero shell — both the `npm i -g` prefix layout and the
+ *  #81 isolated-installer `node_modules\.bin` layout), so readiness and the real spawn never disagree and the
+ *  shim never needs `node` on the child PATH. Only the JS-entry form changes behaviour; without a sibling
+ *  bin.js the generic `.cmd` + cmd.exe path stays exactly as before. */
+function dshShimJsEntryLaunch(bin: string, env: Record<string, string | undefined>): DshLaunchCommand | null {
+  if (process.platform !== "win32" || !/^dsh\.(cmd|bat)$/i.test(basename(bin))) return null;
+  const launch = resolveDshLaunchCommand(bin, ["--version"], { env });
+  return launch.command === process.execPath && /\.js$/i.test(launch.args[0] ?? "") ? launch : null;
+}
+
+/** A JS entrypoint as the CLI (`…/apps/cli/lib/bin.js` via DSH_BIN, or a package `bin.js`): `<execPath> <bin> --version`. */
+function jsEntryLaunch(bin: string): DshLaunchCommand | null {
+  return /\.(?:js|mjs|cjs)$/i.test(bin) ? { command: process.execPath, args: [bin, "--version"] } : null;
+}
+
 export function execVersionReal(bin: string, env: Record<string, string | undefined>, timeoutMs: number): Promise<ExecResult> {
   return new Promise((resolve) => {
-    const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+    const launch = jsEntryLaunch(bin) ?? dshShimJsEntryLaunch(bin, env);
+    const shell = !launch && process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
     try {
-      execFile(bin, ["--version"], {
+      execFile(launch?.command ?? bin, launch?.args ?? ["--version"], {
         env: env as NodeJS.ProcessEnv,
         timeout: timeoutMs,
         killSignal: "SIGKILL",

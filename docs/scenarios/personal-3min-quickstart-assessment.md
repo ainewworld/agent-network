@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | **桌面端「创建本地工作区」+ AI 新手引导模板** | **✅ 能（1–2 分钟）** | 点一次就能起内置 Hub 并跑引导模板，但这一步**还没连上真正能读写本地项目的 Agent 节点**。 |
 | **桌面端 + `claude-agent-sdk`（自带）+ 已有 API Key** | **⚠️ 勉强接近（3–5 分钟，非纯零配置）** | `@anthropic-ai/claude-agent-sdk` 已随桌面端 `agent-node` 自带；网络顺畅且手头有兼容 API Key 时较快。但仍要经历首启组件检测、手填供应商/Base URL/模型 ID/Key、服务器重新扫描、手工建节点等步骤，稍遇代理或扫描异常就会超 5 分钟。 |
-| **桌面端想用本机其他 Agent（Codex / DSH / OpenCode / AGY）** | **❌ 目前做不到** | 需额外安装外部 CLI 并单独登录；原生 Windows 桌面端默认只放行 `claude-agent-sdk`，其余要么切 PowerShell 预览版 CLI（`codex-cli`），要么需开实验开关（`ANET_ALLOW_ACP_WINDOWS=1`）或自装 CLI。 |
+| **桌面端想用本机其他 Agent（Codex / DSH / OpenCode / AGY）** | **❌ 目前做不到** | 需额外安装外部 CLI 并单独登录；原生 Windows 本机默认放行 `claude-agent-sdk` 与 `deepseek-harness-acp`（#81 起已实机冒烟，daemon 可隔离安装 `@deepseek-ai/dsh`），其余要么切 PowerShell 预览版 CLI（`codex-cli`），要么需开实验开关（`antigravity-acp`：`ANET_ALLOW_ACP_WINDOWS=1`）或自装 CLI。 |
 | **纯命令行 CLI（Linux / Windows）** | **❌ 做不到（通常 5–15 分钟）** | 需准备 Node.js ≥ 22.13 + Bun ≥ 1.2 + 安装 CLI/node（预览版还要 `anet pair`）+ 开 3 个终端（`hub start` 记一次性密码、`dashboard` 改密、`login` + `node create` + `node start`）。 |
 
 ---

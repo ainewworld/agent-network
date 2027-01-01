@@ -28,7 +28,8 @@
 | `codex-sdk`（无头） | ✅ 完整支持 | ❌ 不支持原生 Windows（需用 WSL 或 Linux） |
 | `codex-app-server` / `codex-cli`（人机共存） | ✅ 支持（tmux 共存） | ✅ 支持（通过预览通道 PowerShell CLI 选 `codex-cli` 共存） |
 | `opencode-cli` | ✅ 支持（V1 / V2） | ⚠️ 仅允许连接本机已运行的 V2 共享服务 |
-| `antigravity-acp` / `deepseek-harness-acp` | ✅ 支持 | ⚠️ 需显式启用 `ANET_ALLOW_ACP_WINDOWS=1`（实验开关） |
+| `antigravity-acp` | ✅ 支持 | ⚠️ 需显式启用 `ANET_ALLOW_ACP_WINDOWS=1`（实验开关） |
+| `deepseek-harness-acp`（`dsh`） | ✅ 支持 | ✅ 默认支持（#81：已在原生 Windows `cmd.exe` 实机冒烟通过：源码编译版 `DSH_BIN` 首轮回复、次轮热会话、只读工具调用、停机零孤儿进程）；本机 Daemon 支持隔离自动安装 `@deepseek-ai/dsh`（`installable_runtimes` 含 `dsh`，不含 `codex`） |
 
 ---
 
@@ -82,7 +83,8 @@ Windows 单机有两条路线：
 - **1. 哪些 Agent 无需手装 / 可自动下载，哪些仍需提前安装？**
   - **`claude-agent-sdk`（✅ 开箱自带，无需另下）**：随桌面端内置的 `agent-node` 一起打包，创建本地工作区后即可直接建节点。
   - **`codex`（⚠️ 后端已有白名单隔离安装器）**：Daemon 支持在受控白名单下自动安装 `@openai/codex` 到隔离目录（`<home>/.anet-tools/codex-cli`），但原生 Windows 下仍需遵循 `codex-cli` 共存模式（不支持无头 `codex-sdk`）。
-  - **`dsh`（`deepseek-harness-acp`）及其他外部 CLI（❌ 暂不支持客户端自动下载）**：需用户先在本机安装或源码编译好 CLI；其中 `dsh` 在原生 Windows 当前还需显式开启实验开关 `ANET_ALLOW_ACP_WINDOWS=1`（见路线 B / 独立联调 SOP）。
+  - **`dsh`（`deepseek-harness-acp`）**（✅ 原生 Windows 默认放行，#81）：本机 Daemon（`host_supervisor`）默认宣告 `installable_runtimes: ["dsh"]`，可经向导 / HTTP 控制面一键把 `@deepseek-ai/dsh` 隔离安装到 `<home>/.anet-tools/dsh-cli`（零 shell：`node.exe npm-cli.js install --prefix …`，校验走 `node.exe lib/bin.js --version`，原子切换，不污染全局 npm 与 PATH）。也可直接用源码编译版：在 daemon / 节点所在环境设置 `DSH_BIN=<DSH_DIR>\apps\cli\lib\bin.js`，daemon 自检、建节点门禁与节点拉起都按它判定（无需再设 `ANET_ALLOW_ACP_WINDOWS`）。注意：daemon **不会**把自己的 API Key 转发给它创建的节点（readiness 会如实报 `not_logged_in`），密钥请走 Hub 密钥金库 `env_refs`，或在节点 `config.json` 用 `"env": {"OPENAI_API_KEY": {"_envRef": "<环境变量名>"}}` 从节点进程环境间接引用。
+  - **其他外部 CLI**（如 `antigravity-acp`，❌ 暂不支持客户端自动下载）：需用户先在本机安装好 CLI；`antigravity-acp` 在原生 Windows 仍需显式开启实验开关 `ANET_ALLOW_ACP_WINDOWS=1`（见路线 B / 独立联调 SOP）。
 - **2. 已保存在 Hub 的 Key 能否自动应用到新建节点？**
   - **✅ 支持自动注入的 2 种方式**：
     1. **Hub 密钥金库（Key Vault → `env_refs`）**：先把 Key（如 `ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`）加密存入 Hub 密钥金库，创建节点时勾选引用对应 `env_refs`，Hub 会在创建阶段下发到该节点私有 `secrets.env`，启动自动生效；

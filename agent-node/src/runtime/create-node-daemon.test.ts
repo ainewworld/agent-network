@@ -815,6 +815,8 @@ describe("minimalEnv — daemon identity + proxy passthrough", () => {
     NO_PROXY: "localhost,127.0.0.1",
     no_proxy: "localhost,127.0.0.1",
     NODE_USE_ENV_PROXY: "1",
+    // #81 — inherited by design (a path, not a credential); present so the allowlist equality below stays exact
+    DSH_BIN: "/opt/dsh/apps/cli/lib/bin.js",
   };
 
   test("🔴 witnessed-red: darwin child keeps USER / LOGNAME (Keychain login lookup)", () => {
@@ -863,13 +865,21 @@ describe("minimalEnv — daemon identity + proxy passthrough", () => {
     expect(() => minimalEnv({ USER: "root" }, "darwin", parentEnv)).toThrow(/reserved env key/);
   });
 
-  test("inherited key set is exactly identity + proxy (additions need review)", () => {
+  test("inherited key set is exactly identity + proxy + DSH_BIN (additions need review)", () => {
     expect(new Set(DAEMON_CHILD_INHERITED_ENV_KEYS)).toEqual(new Set([
       "USER", "LOGNAME",
       "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
       "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
       "NODE_USE_ENV_PROXY",
+      // #81 — source-built dsh entry; a path, not a credential (see the comment in the source list)
+      "DSH_BIN",
     ]));
+  });
+
+  test("#81 a source-built DSH_BIN in the daemon env reaches forked children (readiness gate == node runtime)", () => {
+    const env = minimalEnv({}, "linux", { ...parentEnv, DSH_BIN: "/opt/deepseek-harness/apps/cli/lib/bin.js" });
+    expect(env.DSH_BIN).toBe("/opt/deepseek-harness/apps/cli/lib/bin.js");
+    expect("DSH_BIN" in minimalEnv({}, "linux", { ...parentEnv, DSH_BIN: "" })).toBe(false);
   });
 });
 

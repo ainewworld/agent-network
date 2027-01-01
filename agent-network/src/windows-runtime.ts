@@ -15,12 +15,19 @@
  *
  * So antigravity-acp is admitted **only behind an explicit opt-in**
  * (`ANET_ALLOW_ACP_WINDOWS=1`) until a Windows-native first-reply + stop smoke
- * exists. Default behaviour on win32 is unchanged (SDK only).
+ * exists.
+ *
+ * 2027-01-01 (#81) — deepseek-harness-acp earned that smoke on native Windows
+ * (cmd.exe): source-built `DSH_BIN` first reply, warm `session/resume` on the
+ * second turn, read-only tool call, `anet node stop` leaving zero orphans, plus
+ * the isolated `@deepseek-ai/dsh` installer (zero-shell `node.exe npm-cli.js`,
+ * `node.exe lib/bin.js --version` verify, atomic swap). It is therefore admitted
+ * **by default**; only antigravity-acp stays behind the opt-in.
  */
-export const WINDOWS_DEFAULT_RUNTIMES: readonly string[] = ["claude-agent-sdk"];
+export const WINDOWS_DEFAULT_RUNTIMES: readonly string[] = ["claude-agent-sdk", "deepseek-harness-acp"];
 
 /** ACP stdio runtimes that do not need PTY/tmux; gated by ANET_ALLOW_ACP_WINDOWS=1. */
-export const WINDOWS_ACP_OPT_IN_RUNTIMES: readonly string[] = ["antigravity-acp", "deepseek-harness-acp"];
+export const WINDOWS_ACP_OPT_IN_RUNTIMES: readonly string[] = ["antigravity-acp"];
 
 export function windowsRuntimeSupported(
   runtime: string,
@@ -80,6 +87,6 @@ export function windowsStartRefusal(input: {
     return `Co-presence on native Windows is available for Codex (runtime codex-app-server) and for OpenCode V2 on a shared Server; this node's runtime is ${runtime}. Start it without --copresence, or run it under WSL.`;
   }
   if (windowsRuntimeSupported(runtime, "win32", input.env ?? process.env)) return null;
-  return `Runtime ${runtime} cannot be started on native Windows yet. Available here: claude-agent-sdk, Codex co-presence (codex-app-server), OpenCode V2 on a shared Server`
+  return `Runtime ${runtime} cannot be started on native Windows yet. Available here: claude-agent-sdk, deepseek-harness-acp (DeepSeek Harness), Codex co-presence (codex-app-server), OpenCode V2 on a shared Server`
     + (WINDOWS_ACP_OPT_IN_RUNTIMES.includes(runtime) ? `; ${runtime} can be tried by setting ANET_ALLOW_ACP_WINDOWS=1.` : ". Create one of those, or run this node under WSL.");
 }

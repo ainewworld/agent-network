@@ -644,6 +644,11 @@ export const DAEMON_CHILD_INHERITED_ENV_KEYS = [
   // child forked by a daemon behind a proxy could not reach the Hub (2026-11-09:
   // vdev fork child "fetch failed" → exit 1 while the daemon itself worked).
   "NODE_USE_ENV_PROXY",
+  // #81 — source-built DeepSeek Harness entry (apps/cli/lib/bin.js). The daemon's readiness
+  // probe, its create_node CLI gate and the forked node's dsh runtime must all see the same
+  // DSH_BIN, otherwise the daemon reports `missing_cli` for a DSH that `anet node start` can
+  // launch. A path, not a credential; the Hub cannot inject it (not a node_spec field).
+  "DSH_BIN",
 ] as const;
 
 export function minimalEnv(

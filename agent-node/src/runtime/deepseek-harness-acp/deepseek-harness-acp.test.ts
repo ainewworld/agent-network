@@ -181,8 +181,13 @@ describe("deepseek-harness-acp helpers & readiness", () => {
 
     const dir = makeTempDir();
     const fakeBin = join(dir, "fake-dsh");
-    writeFileSync(fakeBin, "#!/bin/sh\necho '0.4.1-alpha.1'\n", "utf8");
-    chmodSync(fakeBin, 0o755);
+    if (process.platform === "win32") {
+      // Native Windows: the resolver appends `.cmd` (npm's shim shape) and runs it through ComSpec.
+      writeFileSync(`${fakeBin}.cmd`, "@echo off\r\necho 0.4.1-alpha.1\r\n", "utf8");
+    } else {
+      writeFileSync(fakeBin, "#!/bin/sh\necho '0.4.1-alpha.1'\n", "utf8");
+      chmodSync(fakeBin, 0o755);
+    }
 
     const first = checkDshReadiness(fakeBin, { now: () => 1000 });
     expect(first.ok).toBe(true);
@@ -777,7 +782,7 @@ describe("deepseek-harness-acp cross-package wiring & parity", () => {
   });
 
   test("resolves Windows dsh.cmd shim directly to node + @deepseek-ai/dsh/lib/bin.js", () => {
-    const npmDir = "C:\\Users\\robin\\AppData\\Roaming\\npm";
+    const npmDir = "C:\\Users\\dev\\AppData\\Roaming\\npm";
     const shim = `${npmDir}\\dsh.cmd`;
     const binJs = `${npmDir}\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js`;
     const resolved = resolveDshLaunchCommand("dsh", ["--profile", "acp"], {
@@ -791,6 +796,25 @@ describe("deepseek-harness-acp cross-package wiring & parity", () => {
       args: [binJs, "--profile", "acp"],
     });
     expect(matchesManagedChildProcessKind("acp-turn-child", resolved.command, [resolved.command, ...resolved.args])).toBe(true);
+
+    // #81 isolated installer layout (`npm install --prefix <root>`): <root>\node_modules\.bin\dsh.cmd
+    // beside <root>\node_modules\@deepseek-ai\dsh\lib\bin.js — must also resolve to node.exe + bin.js
+    // (zero shell, no `node` lookup through the shim).
+    const toolRoot = "C:\\Users\\dev\\.anet-tools\\dsh-cli";
+    const binDir = `${toolRoot}\\node_modules\\.bin`;
+    const managedShim = `${binDir}\\dsh.cmd`;
+    const managedBinJs = `${toolRoot}\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js`;
+    const resolvedManaged = resolveDshLaunchCommand("dsh", ["--profile", "acp"], {
+      platform: "win32",
+      env: { PATH: binDir },
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      exists: (p) => p === managedShim || p === managedBinJs,
+    });
+    expect(resolvedManaged).toEqual({
+      command: "C:\\Program Files\\nodejs\\node.exe",
+      args: [managedBinJs, "--profile", "acp"],
+    });
+    expect(matchesManagedChildProcessKind("acp-turn-child", resolvedManaged.command, [resolvedManaged.command, ...resolvedManaged.args])).toBe(true);
 
     // Fallback to cmd.exe when custom .cmd has no sibling bin.js
     const fallback = resolveDshLaunchCommand("dsh", ["--version"], {
@@ -815,9 +839,10 @@ describe("deepseek-harness-acp cross-package wiring & parity", () => {
     });
     expect(matchesManagedChildProcessKind("acp-turn-child", resolvedSrc.command, [resolvedSrc.command, ...resolvedSrc.args])).toBe(true);
 
-    // Windows opt-in gate
-    expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", {})).toBe(false);
+    // #81 — native Windows admits deepseek-harness-acp by default (cmd.exe smoke passed); the opt-in switch is irrelevant
+    expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", {})).toBe(true);
     expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBe(true);
+    expect(windowsRuntimeSupported("antigravity-acp", "win32", {})).toBe(false);
   });
 
   test("daemon runtime-readiness probes deepseek-harness-acp", async () => {

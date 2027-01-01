@@ -1,0 +1,98 @@
+# #81 PR② smoke gate — native Windows (cmd.exe) dsh smoke + default admission of deepseek-harness-acp
+
+date: 2027-01-01 (Asia/Shanghai)
+host: Windows 10.0.26300.10253, plain cmd.exe (no PowerShell dependency for any gate step)
+node: v26.13.1   npm: 11.20.0   bun: 1.5.0
+DSH source build (DSH_BIN=<DSH_DIR>\apps\cli\lib\bin.js): 0.4.1-alpha.2 (checkout 361c7c02f1, untouched)
+npm @deepseek-ai/dsh (isolated installer): 0.4.0-rc.2
+branch: feat/deepseek-harness-acp-runtime @ b2736e6ee (contains PR① 4faaff4af + PR③ b2736e6ee)
+secrets: INVOICE_LLM_API_KEY only ever lived in process environments; it was never printed, written to any
+file, or committed. Every artifact below was swept for the key value (0 hits) before cleanup.
+
+## S1 — unit baseline on the native host (the files PR①/PR③ touched + the Windows gates)
+
+```
+[S1.1] agent-node + agent-network tests        59 pass / 0 fail  (5 files)
+[S1.2] server tests (isolated COMMHUB_DB)      16 pass / 0 fail  (2 files)
+[S1x ] Toolhelp (win32-only) + renameOverExistingSync retry/coverage   6 pass / 0 fail (2 files)
+```
+
+Files: agent-network/src/windows-runtime.test.ts; agent-node/src/runtime/{runtime-installer,
+windows-runtime-boundaries, hot-secrets, runtime-readiness, create-node-daemon}.test.ts;
+agent-node/src/runtime/deepseek-harness-acp/deepseek-harness-acp.test.ts;
+agent-node/src/runtime/acp-runner/user-error.test.ts; agent-node/src/shared/windows-rename-{retry,coverage}.test.ts;
+agent-network/src/windows-start-refusal.test.ts; server/src/{runtime-install-http,hub-provider-multi-protocol-6257,
+windows-runtime-boundaries-http}.test.ts.
+
+Red → green on this host (fixture host assumptions, same class as the POSIX-only assumptions already
+attributed below): `#!/bin/sh` fake CLIs and `platform: "linux"` fixtures (EFTYPE on spawn), `PATH.split(":")`,
+`beforeAll` 5s hook vs 7.6s cold import, node.exe copies left locked by the machine's ~3.4s first-spawn
+latency for new executables. hot-secrets.test.ts 12/3 → 15/15 (win32 runs the same fake JS entry through
+process.execPath instead of a shell wrapper).
+
+Full regression of the 13 files above: 243 tests, 222 pass, 21 fail — all 21 pre-existing on HEAD
+(create-node-daemon.test.ts 19: POSIX mode/path checks in loadAndVerifyAnetBin / minimalEnv / probeAnetBinReadiness;
+runtime-readiness.test.ts 2: antigravity-acp missing_cli on a `/nonexistent` PATH). Attribution run (HEAD via
+`git stash` vs local, same two files): baseline 21 fail, current 21 fail, ADDED by local changes 0.
+tsc --noEmit: agent-network 0 → 0; agent-node 61 → 61 (pre-existing), ADDED 0.
+home-path-baseline gate: selftest 13/13, "no file is above its baseline" (run with PYTHONUTF8=1 on this host).
+
+## S2 — invoice-llm patch + source-built DSH_BIN self-check (cmd.exe, DSH_HOME unset)
+
+- `%USERPROFILE%\.dsh\invoice-llm.patch.yml` (368 B): inserts one `@deepseek-ai/dsh-llm-pi-ai/provider` row
+  with `apiKeyEnv: OPENAI_API_KEY`; contains no key material (sweep: contains_key=false).
+- `node %DSH_BIN% --patch <patch> -p "请只回复已连接。"` → reply 「已连接」 (6.8s).
+- SOP defect: DSH 0.4.1-alpha.2 has no `--model` option; the model is set through the plugin config
+  (`agent-default-model` patch overlay) or ACP `session/set_config_option`.
+
+## S3 — PR① isolated installer (`@deepseek-ai/dsh` → %TEMP%\anet-win-dsh-home)
+
+readiness: {"ok":true,"state":"ready","cli":"found","version":"0.4.0-rc.2","auth":"present","network":"reachable"}
+Zero-shell `node.exe <nodeDir>\node_modules\npm\bin\npm-cli.js install --prefix …`, verify via
+`node.exe <stage>\node_modules\@deepseek-ai\dsh\lib\bin.js --version`, atomic `renameOverExistingSync` swap.
+Real Windows defect found and fixed (red/green via `git stash`: Expected "ready", Received "missing_cli"):
+  (a) `resolveDshLaunchCommand` did not know the `node_modules\.bin\dsh.cmd` layout → `..\@deepseek-ai\dsh\lib\bin.js`;
+  (b) daemon readiness probed `dsh` through `cmd.exe dsh.cmd` instead of the JS entry → `execVersionReal` now
+      launches `node.exe <js entry> --version` for `.js/.mjs/.cjs` entries and for dsh shims that resolve to a JS entry.
+
+## S4 — local Hub + host_supervisor daemon + source-built DSH_BIN node (opt-in env still set in this phase)
+
+daemon: online; runtime_install_capable=true; installable_runtimes=["dsh"] (no "codex" on win32);
+        runtime_readiness[deepseek-harness-acp] = {cli:"found", version:"0.4.1-alpha.2", state:"not_logged_in"}
+        (by design: the daemon never forwards its own API keys to the nodes it creates; the reason text says so).
+        Real Windows defect found and fixed: `DSH_BIN` was neither honoured by the daemon CLI gate nor inherited
+        by forked children → `requiredCliStatus` accepts `childEnv.DSH_BIN` and `DAEMON_CHILD_INHERITED_ENV_KEYS`
+        gained "DSH_BIN" (unit tests: runtime-readiness.test.ts "#81 … DSH_BIN replaces the PATH lookup",
+        create-node-daemon.test.ts "#81 a source-built DSH_BIN in the daemon env reaches forked children").
+node:    `anet node create dsh-test --runtime dsh --model invoice-llm/<model>`; config.json
+         `"env":{"OPENAI_API_KEY":{"_envRef":"INVOICE_LLM_API_KEY"}}`, `"flags":{"dshPatch":"<patch>"}` (no key on disk).
+task A:  「请只回复已连接。」 → `[dsh-test] 已连接` in 6.2s; config.json `session` persisted (dshSessionId write-back);
+         log: `[deepseek-harness] warm=miss(reason=no_entry) session=05b96e76`, `model=invoice-llm/<model> source=readback`.
+task B:  「请列出当前工作目录的文件名，只读不修改。」 → read-only listing in 6.1s (alpha.txt, beta.txt,
+         gamma\delta.txt, .gitignore, .anet\…); log: `warm=hit session=05b96e76`.
+stop:    `anet node stop dsh-test` (process killed, server notified); `anet node stop p2-daemon` → Windows SDK
+         Toolhelp capture of the owned tree (wrapper → agent → helper), taskkill, final `verdict=stopped`.
+orphans: node.exe 9 → 9, no new PIDs; `tasklist /v | findstr /i dsh` only matches the desktop app's own window title.
+
+## S5 — default admission without ANET_ALLOW_ACP_WINDOWS (after the Phase-2 gate change, artifacts rebuilt)
+
+gate check (source modules, empty env): windowsRuntimeSupported("deepseek-harness-acp","win32",{}) = true
+  (CLI and daemon copies agree); antigravity-acp false / true only with the literal opt-in; codex-app-server
+  false; windowsRuntimeInstallSupported("dsh","win32",{}) = true, ("codex","win32",{}) = false;
+  windowsCreateNodeRefusalError({runtime:"deepseek-harness-acp"},"win32",{}) = null;
+  windowsStartRefusal(deepseek-harness-acp) = null; describeWindowsRuntimeBoundary → kind "daemon_supported",
+  daemon_create_supported true, cli_path_available true, reason "原生 Windows 本机向导与命令行默认支持 DeepSeek Harness（ACP）。"
+daemon: online; installable_runtimes=["dsh"]; runtime_readiness[antigravity-acp].state = "unknown" (opt-in intact).
+node:    `anet node create/start dsh-test3 --runtime dsh` pass the start refusal; task A 「已连接」 in 7.7s;
+         `session` persisted; stop → verdict=stopped; node.exe 9 → 9, zero new PIDs.
+
+## Known gaps (not changed here)
+
+- daemon-level readiness for deepseek-harness-acp reports not_logged_in when the credential lives only in the
+  daemon's own environment (keys are never forwarded to children by design). Credentials for daemon-created
+  nodes must arrive through the Hub key vault (`env_refs`) or `~/.dsh/.credentials.yaml`.
+- the daemon create path (wizard / doorbell) has no `dshPatch` flag and no `_envRef` passthrough; `--patch`
+  needs a directly started node with config.json `flags.dshPatch`.
+- agent-network `npm run build` ends with `cp bin/anet.cjs dist/bin/anet.cjs`, which cmd.exe cannot run
+  (POSIX `cp`); the file was copied by hand for this smoke. Pre-existing, outside this change.
+- the 21 pre-existing Windows failures listed in S1 are untouched by this change (attribution above).

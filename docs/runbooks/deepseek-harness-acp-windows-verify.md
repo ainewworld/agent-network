@@ -9,6 +9,24 @@
 - 已配置 DeepSeek 模型凭据：`DEEPSEEK_API_KEY` 环境变量，或 `%USERPROFILE%\.dsh\.credentials.yaml`（可通过 `DSH_HOME` 覆写）。
 - 所有多步命令均采用纯 `cmd.exe` 语法（不依赖 PowerShell），通过 `node` 读写 UTF-8 文件并精确记录后台子进程 PID，便于 `taskkill /T /F` 清理整棵进程树。
 
+### 验证状态（2027-01-01 · #81 · 原生 Windows `cmd.exe` 实机冒烟）
+
+| 冒烟项 | 结果 | 关键证据 |
+| --- | --- | --- |
+| 单元测试基线（`runtime-installer` / `user-error` / `rename-overwrite`） | ✅ 58 + 16 + 6 | 原生 Windows 下跑绿；夹具已改为宿主感知（`.cmd` 假 CLI、`;` 分隔 PATH、`.bin` 布局的 `node_modules\.bin\dsh.cmd` → `lib\bin.js`） |
+| 源码编译版 `DSH_BIN` 直通自检 | ✅ | `dsh --patch %USERPROFILE%\.dsh\invoice-llm.patch.yml` 回复「已连接」；patch 只含 `apiKeyEnv: OPENAI_API_KEY` 引用，不含明文 Key |
+| PR 1 隔离安装器（`@deepseek-ai/dsh` → `%TEMP%\anet-win-dsh-home`） | ✅ `ready` | 零 shell `node.exe npm-cli.js`、`node.exe lib/bin.js --version` 校验、`renameOverExistingSync` 原子切换 |
+| 本地 Hub + `host_supervisor` daemon + 节点 | ✅ | `installable_runtimes: ["dsh"]`（不含 `codex`）；任务 A「请只回复已连接。」6.2s 回复并写回 `session`；任务 B 只读列目录，次轮 `warm=hit`；`anet node stop` 后 node.exe 进程数回到基线（零孤儿） |
+
+已据此把 `deepseek-harness-acp` 从 `WINDOWS_ACP_OPT_IN_RUNTIMES` 移入 `WINDOWS_DEFAULT_RUNTIMES`（`antigravity-acp` 仍为 opt-in）。
+
+实测注意点（照本 SOP 时会碰到）：
+
+- `DSH_BIN` 现在会被 daemon 继承给子进程并参与 readiness / 建节点门禁的 CLI 查找，无需再把 `bin.js` 塞进 PATH。
+- daemon **不会**把自己的 API Key 转发给它创建的节点；若凭据只在 daemon 进程环境里，`runtime_readiness["deepseek-harness-acp"]` 会如实报 `not_logged_in`（`cli: found`）。密钥请走 Hub 密钥金库 `env_refs`，或对直接 `anet node start` 的节点在 `config.json` 用 `"env": {"OPENAI_API_KEY": {"_envRef": "<变量名>"}}` 引用节点进程环境。
+- daemon 建节点链路（`anet node create` / 向导）的 flag 白名单目前不含 `dshPatch`（也只接受 Hub 下发的密钥）；需要 `--patch` 时按本 SOP 直接启动节点并编辑 `config.json`。
+- `deepseek-harness` 0.4.1-alpha.2 的 CLI **没有 `--model` 选项**，模型经 `agent-default-model` 插件（patch 覆盖）或 ACP `session/set_config_option` 设置。
+
 ---
 
 ## Step 0：切 UTF-8、拉取补丁、绑定源码编译的 `DSH_BIN` 并检查前置
@@ -141,6 +159,8 @@ set "USERPROFILE=%ISO_HOME%"
 set "HOME=%ISO_HOME%"
 set "DSH_HOME=%REAL_DSH_HOME%"
 set "DSH_BIN=%DSH_BIN_JS%"
+:: #81（2027-01-01）起 deepseek-harness-acp 在原生 Windows 默认放行，不再需要 ANET_ALLOW_ACP_WINDOWS=1
+:: （该开关现在只影响 antigravity-acp；保留一行是为了在旧版 agent-node 上也能照跑本 SOP）。
 set "ANET_ALLOW_ACP_WINDOWS=1"
 set "ANET_CONFIG_UPDATE_CAPABLE=1"
 set "LOG_LEVEL=debug"

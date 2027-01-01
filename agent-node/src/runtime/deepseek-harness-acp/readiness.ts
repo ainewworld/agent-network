@@ -64,8 +64,12 @@ export interface DshLaunchCommand {
  *
  * On Windows, `npm i -g @deepseek-ai/dsh` creates a `dsh.cmd` batch shim; Node.js
  * `spawn()` without `shell: true` rejects `.cmd` files with `EINVAL` (CVE-2024-27980).
- * When a `.cmd` shim sits beside `node_modules/@deepseek-ai/dsh/lib/bin.js`, spawn
- * `node.exe` directly on that JS entrypoint so stdio pipes and termination stay clean.
+ * When a `.cmd` shim sits beside `node_modules/@deepseek-ai/dsh/lib/bin.js` — either the
+ * `npm i -g` prefix layout (`<prefix>\dsh.cmd` + `<prefix>\node_modules\…`) or the
+ * `npm install --prefix <root>` layout the #81 isolated installer produces
+ * (`<root>\node_modules\.bin\dsh.cmd` + `<root>\node_modules\…`) — spawn `node.exe`
+ * directly on that JS entrypoint so stdio pipes and termination stay clean and the
+ * shim never needs `node` on the child PATH.
  */
 export function resolveDshLaunchCommand(
   bin: string,
@@ -123,8 +127,13 @@ export function resolveDshLaunchCommand(
   if (resolved && /\.(?:cmd|bat)$/i.test(resolved)) {
     const dir = pathUtil.dirname(resolved);
     const jsCandidates = [
+      // `npm i -g` prefix layout: <prefix>\dsh.cmd beside <prefix>\node_modules\@deepseek-ai\dsh
       pathUtil.join(dir, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
       join(dirname(resolved), "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+      // `npm install --prefix <root>` layout (#81 isolated installer):
+      // <root>\node_modules\.bin\dsh.cmd beside <root>\node_modules\@deepseek-ai\dsh
+      pathUtil.join(dir, "..", "@deepseek-ai", "dsh", "lib", "bin.js"),
+      join(dirname(resolved), "..", "@deepseek-ai", "dsh", "lib", "bin.js"),
     ];
     for (const jsEntry of jsCandidates) {
       if (checkExists(jsEntry)) {

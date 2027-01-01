@@ -97,7 +97,9 @@ beforeAll(async () => {
   const mod = await import("./server.js");
   server = mod.bootServer({ port: 0, hostname: "127.0.0.1" });
   base = `http://127.0.0.1:${server.port}`;
-});
+  // Cold-importing db/auth/server + registering + booting exceeds bun's 5s default on native Windows
+  // (measured 7.6s on Windows 11); keep the same budget as runtime-install-http.test.ts.
+}, 30_000);
 
 afterEach(async () => {
   const { setHubProviderProbeTransportForTest } = await import("./hub-provider-config.js");

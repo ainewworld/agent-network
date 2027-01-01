@@ -16,7 +16,7 @@
 | **`grok-build-acp`** / **`grok-build-cli`** | xAI Grok Build（ACP / 实验共存） | ANet ACP 架构基线，支持细粒度只读工具白名单约束，具备 X 搜索、`video_gen` 等特色工具 | 依赖 `grok` 登录或 xAI 凭据；共存模式严格锁版本；原生 Windows 适配弱于 Linux / macOS |
 | **`opencode-cli`**（V1 / V2） | 开源多模型 CLI | 开源、模型与 Provider 自由度高，支持 Hub Provider 多协议路由（Anthropic / OpenAI Chat / Responses） | V1 与 V2 架构割裂、配置复杂度最高（V2 仅共存、须独立 npm 前缀并显式放开本机工具）；原生 Windows 只能接本机已手起的 V2 共享服务 |
 | **`pi-cli`** | Pi Coding Agent | 轻量，支持 `--mode json` 实时回传思考与工具进度、随时中断与 `--session` 续会话，可复用本机凭据或环境变量 Key | 需单独安装 `@mariozechner/pi-coding-agent`；生态与社区成熟度不如 Claude / Codex |
-| **`deepseek-harness-acp`**（DSH · 适配分支） | DeepSeek Harness 官方 `--profile acp` | 开源可控、模型性价比高；无需改动 DSH 上游源码；已支持热会话、跨重启 `session/resume`、CommHub MCP、`AGENTS.md`、技能发现与源码编译 `DSH_BIN` 直跑 | 仍在特性分支验证期，尚未随桌面端正式发版、暂不支持客户端白名单自动下载；原生 Windows 仍受 `ANET_ALLOW_ACP_WINDOWS=1` 门控 |
+| **`deepseek-harness-acp`**（DSH · 适配分支） | DeepSeek Harness 官方 `--profile acp` | 开源可控、模型性价比高；无需改动 DSH 上游源码；已支持热会话、跨重启 `session/resume`、CommHub MCP、`AGENTS.md`、技能发现与源码编译 `DSH_BIN` 直跑；原生 Windows 已默认放行（#81，`cmd.exe` 实机冒烟：首轮回复 / 次轮热会话 / 只读工具 / 停机零孤儿），本机 daemon 支持隔离安装 `@deepseek-ai/dsh` | 仍在特性分支验证期，尚未随桌面端正式发版；`antigravity-acp` 在原生 Windows 仍需 `ANET_ALLOW_ACP_WINDOWS=1` |
 
 ---
 

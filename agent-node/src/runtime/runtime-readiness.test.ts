@@ -13,6 +13,7 @@ import {
 import {
   codexSharedCountReal,
   createRuntimeReadinessMonitor,
+  execVersionReal,
   extractVersion,
   httpHeadReal,
   opencodeExplicitGenerationMismatch,
@@ -521,4 +522,47 @@ describe("#1611 显式代际按 PATH 顺序取可接受候选", () => {
     const st = await requiredCliStatus("opencode-cli", CHILD.PATH, CHILD, io, 1_000);
     expect(st).toEqual({ cli: "found", command: "opencode", version: "1.18.1" });
   });
+});
+
+describe("#81 deepseek-harness-acp: DSH_BIN replaces the PATH lookup in the daemon CLI gate", () => {
+  test("requiredCliStatus probes DSH_BIN from the env the child will actually have (no `dsh` on PATH needed)", async () => {
+    const seen: string[] = [];
+    const io = {
+      resolveOnPath: () => null,
+      execVersion: async (bin: string): Promise<ExecResult> => {
+        seen.push(bin);
+        return bin === "/opt/dsh/apps/cli/lib/bin.js" ? { kind: "ok", stdout: "0.4.1-alpha.2\n" } : { kind: "error" };
+      },
+    };
+    const st = await requiredCliStatus("deepseek-harness-acp", "/nonexistent-bin", { HOME, PATH: "/nonexistent-bin", DSH_BIN: "/opt/dsh/apps/cli/lib/bin.js" }, io, 1_000);
+    expect(st).toEqual({ cli: "found", command: "dsh", version: "0.4.1-alpha.2" });
+    expect(seen).toEqual(["/opt/dsh/apps/cli/lib/bin.js"]);
+  });
+
+  test("PATH still wins when both exist, other runtimes never consult DSH_BIN, and empty DSH_BIN is ignored", async () => {
+    const io = {
+      resolveOnPath: (bin: string, pv: string) => (bin === "dsh" && pv === "/usr/local/bin" ? "/usr/local/bin/dsh" : null),
+      execVersion: async (bin: string): Promise<ExecResult> => ({ kind: "ok", stdout: bin.includes("/usr/local/") ? "dsh 0.4.0\n" : "9.9.9" }),
+    };
+    const both = await requiredCliStatus("deepseek-harness-acp", "/usr/local/bin", { HOME, PATH: "/usr/local/bin", DSH_BIN: "/opt/dsh/bin.js" }, io, 1_000);
+    expect(both).toEqual({ cli: "found", command: "dsh", version: "0.4.0" });
+    const other = await requiredCliStatus("codex-app-server", "/nonexistent-bin", { HOME, PATH: "/nonexistent-bin", DSH_BIN: "/opt/dsh/bin.js" }, io, 1_000);
+    expect(other.cli).toBe("missing");
+    const empty = await requiredCliStatus("deepseek-harness-acp", "/nonexistent-bin", { HOME, PATH: "/nonexistent-bin", DSH_BIN: "   " }, io, 1_000);
+    expect(empty.cli).toBe("missing");
+  });
+
+  // Native Windows can take ~3.5s per freshly created script on its first run (reputation-style delay), so
+  // the two real spawns below need more than bun's 5s default; the env mirrors the daemon's child env shape
+  // (PATH plus the Windows system keys a real fork gets), not a bare PATH.
+  test("execVersionReal runs a JS entrypoint through process.execPath (source-built DSH_BIN shape)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "anet-dsh-binjs-"));
+    const binJs = join(dir, "bin.js");
+    writeFileSync(binJs, "console.log('0.4.1-alpha.2');\n");
+    const r = await execVersionReal(binJs, { ...process.env }, 30_000);
+    expect(r).toEqual({ kind: "ok", stdout: "0.4.1-alpha.2\n" });
+    const broken = join(dir, "broken.js");
+    writeFileSync(broken, "process.exit(3);\n");
+    expect(await execVersionReal(broken, { ...process.env }, 30_000)).toEqual({ kind: "error" });
+  }, 90_000);
 });

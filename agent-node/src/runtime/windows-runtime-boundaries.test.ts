@@ -70,9 +70,9 @@ function winReadinessDeps(over: Partial<ReadinessDeps> & {
 }
 
 describe("#6238 Windows runtime boundaries & strict allowlist preservation", () => {
-  test("preserves strict Windows allowlist without loosening whitelist", () => {
-    expect(WINDOWS_DEFAULT_RUNTIMES).toEqual(["claude-agent-sdk"]);
-    expect(WINDOWS_ACP_OPT_IN_RUNTIMES).toEqual(["antigravity-acp", "deepseek-harness-acp"]);
+  test("preserves strict Windows allowlist without loosening whitelist (#81: deepseek-harness-acp admitted by default)", () => {
+    expect(WINDOWS_DEFAULT_RUNTIMES).toEqual(["claude-agent-sdk", "deepseek-harness-acp"]);
+    expect(WINDOWS_ACP_OPT_IN_RUNTIMES).toEqual(["antigravity-acp"]);
 
     const off = {} as NodeJS.ProcessEnv;
     const on = { ANET_ALLOW_ACP_WINDOWS: "1" } as NodeJS.ProcessEnv;
@@ -87,6 +87,9 @@ describe("#6238 Windows runtime boundaries & strict allowlist preservation", () 
     expect(windowsRuntimeSupported("antigravity-acp", "win32", on)).toBe(true);
     expect(windowsRuntimeSupported("codex-app-server", "win32", on)).toBe(false);
     expect(windowsRuntimeSupported("opencode-cli", "win32", on)).toBe(false);
+    // #81 — no opt-in needed any more, and the switch does not widen anything else
+    expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", off)).toBe(true);
+    expect(windowsRuntimeSupported("deepseek-harness-acp", "win32", on)).toBe(true);
   });
 
   test("windowsCodexCopresenceNode & windowsOpencodeSharedNode match CLI native-Windows predicates", () => {
@@ -145,6 +148,17 @@ describe("#6238 Windows runtime boundaries & strict allowlist preservation", () 
     const agyOn = describeWindowsRuntimeBoundary("antigravity-acp", { ANET_ALLOW_ACP_WINDOWS: "1" });
     expect(agyOn.kind).toBe("daemon_supported");
     expect(agyOn.daemon_create_supported).toBe(true);
+
+    // #81 — deepseek-harness-acp is daemon-supported on native Windows by default (no opt-in)
+    const dsh = describeWindowsRuntimeBoundary("deepseek-harness-acp", {});
+    expect(dsh).toEqual({
+      runtime: "deepseek-harness-acp",
+      kind: "daemon_supported",
+      daemon_create_supported: true,
+      cli_path_available: true,
+      reason: "原生 Windows 本机向导与命令行默认支持 DeepSeek Harness（ACP）。",
+    });
+    expect(describeWindowsRuntimeBoundary("deepseek-harness-acp", { ANET_ALLOW_ACP_WINDOWS: "1" })).toEqual(dsh);
 
     const summary = windowsRuntimeBoundariesSummary({});
     expect(Object.keys(summary)).toEqual([
@@ -322,20 +336,23 @@ describe("#6238 handleCreateNodeDoorbell & daemon_capabilities on simulated win3
     expect(windowsCreateNodeRefusalError({ runtime: "antigravity-acp" }, "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBeNull();
   });
 
-  test("attachRuntimeInstallCapability suppresses unsupported installers on win32 while preserving Linux/macOS and opt-in dsh", () => {
+  test("attachRuntimeInstallCapability suppresses unsupported installers on win32; #81 dsh installer is default-capable there", () => {
     expect(windowsRuntimeInstallSupported("codex", "linux", {})).toBe(true);
     expect(windowsRuntimeInstallSupported("codex", "darwin", {})).toBe(true);
     expect(windowsRuntimeInstallSupported("codex", "win32", {})).toBe(false);
+    expect(windowsRuntimeInstallSupported("codex", "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBe(false);
     expect(windowsRuntimeInstallSupported("dsh", "linux", {})).toBe(true);
     expect(windowsRuntimeInstallSupported("dsh", "darwin", {})).toBe(true);
-    expect(windowsRuntimeInstallSupported("dsh", "win32", {})).toBe(false);
+    // #81 — native Windows admits deepseek-harness-acp by default, so its isolated installer is advertised by default
+    expect(windowsRuntimeInstallSupported("dsh", "win32", {})).toBe(true);
     expect(windowsRuntimeInstallSupported("dsh", "win32", { ANET_ALLOW_ACP_WINDOWS: "1" })).toBe(true);
-    expect(windowsCreateNodeRefusalError({ runtime: "deepseek-harness-acp" }, "win32", {})).toContain("ANET_ALLOW_ACP_WINDOWS=1");
+    expect(windowsCreateNodeRefusalError({ runtime: "deepseek-harness-acp" }, "win32", {})).toBeNull();
+    expect(windowsCreateNodeRefusalError({ runtime: "deepseek-harness-acp" }, "win32", { ANET_ALLOW_ACP_WINDOWS: "0" })).toBeNull();
 
     const base = buildConfigSnapshot({ role: "host_supervisor", runtimes_supported: ["claude-agent-sdk"] }, true, 1);
     const winSnap = attachRuntimeInstallCapability(base, INSTALLABLE_RUNTIMES, { platform: "win32", env: {} });
-    expect(winSnap.daemon_capabilities?.runtime_install_capable).toBeUndefined();
-    expect(winSnap.daemon_capabilities?.installable_runtimes).toBeUndefined();
+    expect(winSnap.daemon_capabilities?.runtime_install_capable).toBe(true);
+    expect(winSnap.daemon_capabilities?.installable_runtimes).toEqual(["dsh"]);
 
     const winOptInSnap = attachRuntimeInstallCapability(base, INSTALLABLE_RUNTIMES, {
       platform: "win32",
