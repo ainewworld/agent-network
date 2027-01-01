@@ -1,6 +1,7 @@
 # Agent Network（ANet）定位与场景价值：个人与企业一页纸
 
 > **文档定位**：用于内部对齐、架构概览与对外介绍的产品定位及场景价值摘要（详见 [README.zh-CN.md](../../README.zh-CN.md) 与 [architecture.md](../architecture.md)）。
+> **同系列文档**：[个人单机/多机部署指南](./personal-deployment-guide.md) · [节点可用 Agent 优缺点与控制方式对比](./agent-runtimes-and-anet-tradeoffs.md) · [竞品调研与差异化建议](./competitive-landscape-and-positioning.md)
 
 ---
 
