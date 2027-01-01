@@ -1,7 +1,7 @@
 # Agent Network（ANet）节点可用 Agent 优缺点与使用方式对比
 
 > **文档定位**：帮助个人与团队用户在「选哪个节点 Runtime」以及「直接用原生 Agent CLI 还是通过 ANet 统一控制」两个关键决策上做出清晰取舍。
-> **关联文档**：[定位与个人/企业价值](./personal-and-enterprise-value.md) · [个人单机/多机部署指南](./personal-deployment-guide.md) · [竞品调研与差异化建议](./competitive-landscape-and-positioning.md) · [官方 Runtime 指南](../../docs-site/docs/guide/runtimes.md) · [平台支持矩阵](../../docs-site/docs/guide/support-matrix.md)
+> **关联文档**：[定位与个人/企业价值](./personal-and-enterprise-value.md) · [个人单机/多机部署指南](./personal-deployment-guide.md) · [个人「3 分钟零配置单机速通」现状与落地路径](./personal-3min-quickstart-assessment.md) · [竞品调研与差异化建议](./competitive-landscape-and-positioning.md) · [未来发展方向与演进路线](./future-roadmap-and-evolution.md) · [官方 Runtime 指南](../../docs-site/docs/guide/runtimes.md) · [平台支持矩阵](../../docs-site/docs/guide/support-matrix.md)
 
 ---
 

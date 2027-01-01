@@ -1,7 +1,7 @@
 # Agent Network（ANet）个人使用部署与上手指南（单机 & 多机 · Windows / Linux 分平台版）
 
 > **文档定位**：承接 [personal-and-enterprise-value.md](./personal-and-enterprise-value.md)，站在个人用户视角，按 **「单机 / 多机」×「Windows / Linux」** 拆分，从零到一给出可直接照做的部署、接入与验收步骤。
-> **关联阅读**：[节点可用 Agent 优缺点与控制方式对比](./agent-runtimes-and-anet-tradeoffs.md) · [竞品调研与差异化建议](./competitive-landscape-and-positioning.md)
+> **关联阅读**：[个人「3 分钟零配置单机速通」现状与落地路径](./personal-3min-quickstart-assessment.md) · [节点可用 Agent 优缺点与控制方式对比](./agent-runtimes-and-anet-tradeoffs.md) · [竞品调研与差异化建议](./competitive-landscape-and-positioning.md) · [未来发展方向与演进路线](./future-roadmap-and-evolution.md)
 
 ---
 

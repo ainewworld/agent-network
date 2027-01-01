@@ -1,7 +1,7 @@
 # Agent Network（ANet）竞品调研与差异化建议
 
 > **文档定位**：基于官方公开文档与 ANet 仓库源码整理的竞品横向调研与产品差异化建议（调研执笔：`DSH牛`，登记需求卡 **#56**）。
-> **关联文档**：[定位与个人/企业价值](./personal-and-enterprise-value.md) · [个人单机/多机部署指南](./personal-deployment-guide.md) · [节点可用 Agent 优缺点与控制方式对比](./agent-runtimes-and-anet-tradeoffs.md)
+> **关联文档**：[定位与个人/企业价值](./personal-and-enterprise-value.md) · [个人单机/多机部署指南](./personal-deployment-guide.md) · [个人「3 分钟零配置单机速通」现状与落地路径](./personal-3min-quickstart-assessment.md) · [节点可用 Agent 优缺点与控制方式对比](./agent-runtimes-and-anet-tradeoffs.md) · [未来发展方向与演进路线](./future-roadmap-and-evolution.md)
 
 **核心结论：ANet 最值得重点跟踪的三个项目是 Happier、Paperclip、Agent Orchestrator。** 它们分别在跨设备 Agent 控制、组织级 AI 协作、自动化研发交付方面与 ANet 高度重叠。
 
