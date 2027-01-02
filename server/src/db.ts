@@ -3296,3 +3296,9 @@ for (const ddl of [
 ]) {
   try { db.exec(ddl); } catch (err) { if (!isDuplicateColumnError(err)) throw err; }
 }
+
+// One current upload per node, isolated from user profiles even on adapters without FK enforcement.
+db.exec(`CREATE TABLE IF NOT EXISTS node_avatar_uploads (
+  node_id TEXT PRIMARY KEY, network_id TEXT NOT NULL, version TEXT NOT NULL,
+  png BLOB NOT NULL, bytes INTEGER NOT NULL
+)`);

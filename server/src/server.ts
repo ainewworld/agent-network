@@ -371,6 +371,7 @@ import { neverConsumedExpiryCounters, noteNeverConsumedExpiry, neverConsumeGate,
 import { parentInferCounters } from "./parent-infer.js";
 import { authAbuseSnapshot, noteLoginIpRateLimited, noteLoginLocked, noteRegisterRateLimited } from "./auth-abuse-counters.js";
 import { legacyLicenseField, licenseStateOf } from "./license-state.js";
+import { parseNodeAvatar, readNodeAvatar, saveNodeAvatar } from "./node-avatar.js";
 import { AVATAR_FIELD, avatarUrl, inspectAvatarImage, isMultipart, isValidAvatarVersion, MAX_AVATAR_BYTES, MAX_AVATAR_STORAGE_BYTES } from "./user-avatar-image.js";
 
 const PORT = resolvePort(process.env.PORT);
@@ -10833,6 +10834,7 @@ const served = Bun.serve({
         // #5975 补充要求 1（防孤儿）：若被删节点曾代理创建子节点，先将未归属人类的子节点归属到网络 owner/admin，再删行与清授权。
         adoptOrphanChildrenOfDeletedNode(node.node_id, node.network_id ?? null);
         deleteNodeGrants(node.node_id);
+        db.run("DELETE FROM node_avatar_uploads WHERE node_id=?1", [node.node_id]);
         db.run("DELETE FROM nodes WHERE node_id = ?1", [node.node_id]);
         clearNodeFromAgentTeams(node.node_id); // #764
         clearNodeFromCommandConfig(node.node_id); // #6913
@@ -11388,6 +11390,53 @@ const served = Bun.serve({
       }));
     }
 
+    const imageRoute = url.pathname.match(/^\/api\/nodes\/([^/]+)\/avatar\/(upload|([^/]+)\.png)$/);
+    if (imageRoute && (imageRoute[3] ? req.method === "GET" : req.method === "POST")) {
+      const reject = (status: number, error: string) => Response.json({ ok: false, error }, { status });
+      let id: string;
+      try { id = decodeURIComponent(imageRoute[1]); } catch { return withCors(req, reject(400, "invalid_node_id")); }
+      if (!restAuth || !req.headers.get("authorization")?.startsWith("Bearer ")) {
+        return uploadEarlyReject(req, reject(401, "unauthorized"));
+      }
+      if (imageRoute[3]) {
+        if (!/^[a-f0-9]{32}$/.test(imageRoute[3])) return withCors(req, reject(404, "not_found"));
+        return withCors(req, readNodeAvatar(id, imageRoute[3], restScope));
+      }
+
+      // Resolve only a stable id, never a colliding alias. Re-check grants after the async body read.
+      const authorize = (auth: NonNullable<typeof restAuth>, admin: boolean, scope: RestNetworkScope) => {
+        if (scope.denied) return reject(403, "permission_denied");
+        const params = [id];
+        const sql = addNetworkScope("SELECT node_id, alias, network_id FROM nodes WHERE node_id=?1", params, scope);
+        const node = db.get<{ node_id: string; alias: string | null; network_id: string }>(sql, ...params);
+        if (!node?.network_id) return reject(404, "not_found");
+        if (!canRestWriteNetwork(auth, node.network_id, admin)) return reject(403, "permission_denied");
+        const label = restRouteLabel(req.method, url.pathname);
+        if (auth.networkId) {
+          const identity = nodeIdentity(auth.tokenId, auth.networkId);
+          if (!identity || restAllowlistVerdict(identity, label)) return reject(403, "permission_denied");
+        }
+        return restNodeDenied(req, auth, label, nodeTargetVerdict(node.node_id)) ?? node;
+      };
+      const target = authorize(restAuth, isAdmin, restScope);
+      if (target instanceof Response) return uploadEarlyReject(req, target);
+      const rate = sharedUploadRateLimiter.check(restAuth.tokenId ?? `ip:${getClientIP(req, server)}`);
+      if (!rate.allowed) return uploadEarlyReject(req, Response.json({ ok: false, error: "rate_limited",
+        retry_after_ms: rate.retryAfterMs }, { status: 429, headers: uploadRateLimitHeaders(rate) }));
+      if (!isMultipart(req.headers.get("content-type"))) return uploadEarlyReject(req, reject(415, "multipart_required"));
+      if (Number(req.headers.get("content-length")) > MAX_AVATAR_BYTES + 1024 * 1024)
+        return drainAndEarlyReject(req, reject(413, "too_large"));
+      const image = await parseNodeAvatar(req);
+      if (image instanceof Response) return withCors(req, image);
+      const caller = resolveRequestAuth(req, { allowQueryToken: false });
+      if (!caller || caller.tokenId !== restAuth.tokenId) return withCors(req, reject(401, "unauthorized"));
+      const admin = !caller.networkId && db.get<{ role: string }>("SELECT role FROM users WHERE user_id=?1", caller.userId)?.role === "admin";
+      const current = authorize(caller, admin, resolveRestNetworkScope(target.network_id, caller, admin));
+      if (current instanceof Response) return withCors(req, current);
+      try { return withCors(req, saveNodeAvatar(current, image)); }
+      catch { return withCors(req, reject(500, "avatar_save_failed")); }
+    }
+
     const nodeAvatarMatch = url.pathname.match(/^\/api\/nodes\/([^/]+)\/avatar$/);
     if (nodeAvatarMatch && req.method === "PUT") {
       let avatarBody: any;
@@ -11415,10 +11464,11 @@ const served = Bun.serve({
       const nodeWriteDenied = restNodeDenied(req, restAuth, "PUT /api/nodes/:id/avatar", nodeTargetVerdict(node.node_id));
       if (nodeWriteDenied) return nodeWriteDenied;
 
-      db.run(
-        "UPDATE nodes SET avatar_url = ?1, updated_at = datetime('now') WHERE node_id = ?2",
-        [validated.value, node.node_id]
-      );
+      db.transaction(() => {
+        db.run("UPDATE nodes SET avatar_url = ?1, updated_at = datetime('now') WHERE node_id = ?2",
+          [validated.value, node.node_id]);
+        db.run("DELETE FROM node_avatar_uploads WHERE node_id=?1", [node.node_id]);
+      });
       return withCors(req, Response.json({ ok: true, node_id: node.node_id, alias: node.alias, avatar_url: validated.value }));
     }
 

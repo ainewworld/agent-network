@@ -1,0 +1,13 @@
+Hub node avatar upload and authenticated reads (ANet task 122)
+Base ee6dbeb31. Bun 1.3.14. Independent temporary SQLite database per test file.
+From server/
+QA_AGGREGATE_CONCURRENCY=1 bun run test $(printf -- '--file=server/%s ' src/*avatar*.test.ts src/node-permissions-http.test.ts)
+7 files, 106 passed, 0 failed, 0 skipped, 679 assertions.
+New HTTP coverage includes valid PNG upload, independent viewer, restricted grant and revocation,
+network isolation, read-only node, invalid file and dimensions, quota refusal, injected SQLite
+write failure with rollback, stale version rejection, preset/URL/clear and unchanged user profile.
+No production changes. PostgreSQL and native client integration untested.
+
+Targeted semantic diagnostics compared with the clean base using TypeScript compiler API:
+15 existing diagnostics in server.ts on both revisions, none added in the changed files.
+scripts/check-rest-route-table.py exits 2 during self-test on both revisions (report-only in lint.yml).
